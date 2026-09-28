@@ -16,7 +16,6 @@ def test_manifest_loads_all_providers():
         "openrouter",
         "groq",
         "nvidia",
-        "cerebras",
         "mistral",
         "gemini",
     } <= providers
@@ -264,3 +263,34 @@ async def test_discover_ollama_cloud_provider():
     m2 = registry.get("ollama/cloud/gpt-oss:120b")
     assert m2 is not None
     assert m2.is_local is False
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_cloud_ollama_keeps_only_the_manifest_models():
+    """discover: false — the pool is the hand-picked manifest list, not
+    whatever ollama.com's catalog lists today."""
+    pinned = Offering(provider="ollama", model_id="cloud/gemma4:31b",
+                      base_url="https://ollama.com/v1", api_key_env="K", discover=False)
+    registry = Registry([pinned])
+    adapter = FakeAdapter([{"id": "gemma4:31b"}, {"id": "kimi-k2.7-code"}])
+    r = await discover_provider(adapter, registry, pinned)
+    assert r["added"] == []
+    assert [o.key for o in registry.all()] == ["ollama/cloud/gemma4:31b"]
+
+
+def test_manifest_discover_flag_reaches_the_offering(tmp_path):
+    manifest = tmp_path / "p.yaml"
+    manifest.write_text("providers:\n  - name: ollama\n    base_url: https://ollama.com/v1\n"
+                        "    discover: false\n    models:\n      - id: cloud/gemma4:31b\n")
+    [o] = Registry.from_manifest(manifest).all()
+    assert o.discover is False and o.wire_model_id == "gemma4:31b"
+
+
+@pytest.mark.asyncio
+async def test_a_discovered_cloud_ollama_model_waits_for_its_probe():
+    seed = Offering(provider="ollama", model_id="cloud/gemma4:31b",
+                    base_url="https://ollama.com/v1", api_key_env="K")
+    registry = Registry([seed])
+    await discover_provider(FakeAdapter([{"id": "gemma4:31b"}, {"id": "new-model:70b"}]), registry, seed)
+    new = registry.get("ollama/cloud/new-model:70b")
+    assert new is not None and new.lifecycle == "candidate" and new not in registry.usable()

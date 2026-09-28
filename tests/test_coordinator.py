@@ -205,7 +205,7 @@ def test_stall_fuse_delivers_what_there_is(tmp_path):
         **both("coordinator-plan", [ledger()] * 10), **both("coordinator-plan-vote", [vote(0)] * 10),
         **both("coordinator", [step("post", requests=["build"])] + [stalled] * 20)}))
     assert state["status"] == "completed"
-    assert "Завершено автономно" in state["draft"] and "FILES:" in state["draft"]
+    assert "Finished autonomously" in state["draft"] and "FILES:" in state["draft"]
 
 
 def test_one_family_alive_decides_alone_and_says_so(tmp_path):

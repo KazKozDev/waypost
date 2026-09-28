@@ -240,7 +240,7 @@ def test_lone_objection_is_recorded_not_enforced(tmp_path):
         "review-verdict": [_fail("I dislike it")], "review-verdict#2": [PASS],
         "review-verdict#3": [PASS]})
     assert state["status"] == "completed"
-    assert state["reviews"][0]["findings"] == ["(не подтверждено панелью) I dislike it"]
+    assert state["reviews"][0]["findings"] == ["(not confirmed by the panel) I dislike it"]
 
 
 def test_panel_off_is_a_single_reviewer(tmp_path):
@@ -371,7 +371,7 @@ def test_swarm_assumptions_are_in_the_result(tmp_path):
         "r2:a": [_final()], "r2:synthesis": [_final("answer")], "r2:audit": [_final("ok")],
         "review-verdict": [PASS]}, collective_width=1)
     result = (tmp_path / "result.md").read_text()
-    assert result.startswith("answer") and "Допущения роя" in result and "units unspecified" in result
+    assert result.startswith("answer") and "Swarm assumptions" in result and "units unspecified" in result
 
 
 def test_board_survives_resume(tmp_path):
@@ -546,7 +546,7 @@ def test_models_that_never_come_back_end_the_run_honestly(tmp_path):
     state, backend, events = _run(tmp_path, {
         "r1:a": [RuntimeError("502")] * 60, "review-verdict": [PASS]}, collective_width=1)
     assert state["status"] == "failed"
-    assert "без результата" in state["error"]
+    assert "without a result" in state["error"]
     waits = [e for e in events if e["event"] == "waiting_for_models"]
     assert len(waits) == SwarmEngine.MODEL_OUTAGE_WAITS
 
@@ -605,9 +605,9 @@ def test_outage_before_synthesis_still_hands_over_the_specialists_work(tmp_path)
                   "arguments": {"path": "snake.py", "content": "print('snake')"}}, _final("snake written")],
         "r1:synthesis": [RuntimeError("502")] * 60}, collective_width=1)
     assert state["status"] == "completed"
-    assert "Итоговая сборка и проверка не выполнены" in state["draft"]
+    assert "Final integration and verification did not run" in state["draft"]
     assert "snake written" in state["draft"] and "artifacts/r1/a/snake.py" in state["draft"]
-    assert "Завершено автономно" in state["draft"]
+    assert "Finished autonomously" in state["draft"]
 
 
 def test_ollama_losing_its_model_switches_instead_of_stopping():

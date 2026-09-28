@@ -117,6 +117,40 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         return nil
     }
 
+    // Without these WKWebView silently answers confirm() with "no" and drops alert().
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        guard let win = self.window else {
+            completionHandler(alert.runModal() == .alertFirstButtonReturn)
+            return
+        }
+        alert.beginSheetModal(for: win) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        guard let win = self.window else {
+            alert.runModal()
+            completionHandler()
+            return
+        }
+        alert.beginSheetModal(for: win) { _ in completionHandler() }
+    }
+
     func webView(
         _ webView: WKWebView,
         runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -225,37 +259,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateIcon() {
+        // Template image: macOS paints it white/black like its neighbours.
+        // State shows as opacity — solid when running, faded otherwise.
         let st = server.state
-        let mode = server.lastMode
-        let symbol = st == .running ? "circle.fill"
-                   : st == .starting ? "circle.dashed"
-                   : "circle"
-
-        let color: NSColor
-        if st == .running {
-            if mode == "local" {
-                color = .systemGreen
-            } else if mode == "cloud" {
-                color = .systemBlue
-            } else {
-                color = .systemOrange // Auto / Smart router
-            }
-        } else if st == .starting {
-            color = .systemOrange
-        } else if st == .failed {
-            color = .systemRed
-        } else {
-            color = .systemGray
-        }
-
-        let image = NSImage(
-            systemSymbolName: symbol, accessibilityDescription: "waypost")
-        image?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
-        // tint
-        let tinted = image?.tinted(color)
-        status.button?.image = tinted
-        status.button?.image?.isTemplate = false
+        let alpha: CGFloat = st == .running ? 1 : st == .starting ? 0.6 : 0.35
+        status.button?.image = NSImage.waypostMark(alpha: alpha)
+        status.button?.toolTip = "Waypost — " + (st == .running ? "running (\(server.lastMode))"
+            : st == .starting ? "starting" : st == .failed ? "failed" : "stopped")
     }
 
     // --- actions ---
@@ -291,16 +301,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// Light tint of an SF Symbol.
+// Menu-bar mark: the logo's cross with a slot cut into each arm.
 private extension NSImage {
-    func tinted(_ color: NSColor) -> NSImage {
-        let img = copy() as! NSImage
-        img.lockFocus()
-        color.set()
-        NSRect(origin: .zero, size: img.size).fill(
-            using: .sourceAtop)
-        img.unlockFocus()
-        return img
+    static func waypostMark(alpha: CGFloat) -> NSImage {
+        let side: CGFloat = 18, arm: CGFloat = 6.4, inset: CGFloat = 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
+            let mid = side / 2, len = side - 2 * inset
+            NSColor.black.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: NSRect(x: inset, y: mid - arm / 2, width: len, height: arm),
+                         xRadius: 1.4, yRadius: 1.4).fill()
+            NSBezierPath(roundedRect: NSRect(x: mid - arm / 2, y: inset, width: arm, height: len),
+                         xRadius: 1.4, yRadius: 1.4).fill()
+            guard let ctx = NSGraphicsContext.current else { return true }
+            ctx.compositingOperation = .clear
+            let slot: CGFloat = 1.3, slotLen: CGFloat = 3.2, edge = inset + 1.2
+            for r in [NSRect(x: mid - slot / 2, y: side - edge - slotLen, width: slot, height: slotLen),
+                      NSRect(x: mid - slot / 2, y: edge, width: slot, height: slotLen),
+                      NSRect(x: edge, y: mid - slot / 2, width: slotLen, height: slot),
+                      NSRect(x: side - edge - slotLen, y: mid - slot / 2, width: slotLen, height: slot)] {
+                NSBezierPath(rect: r).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "waypost"
+        return image
     }
 }
 

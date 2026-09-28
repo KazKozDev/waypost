@@ -281,6 +281,10 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         self.state.setdefault("messages", []).extend(messages)
         for message in messages:
             self.store.event("user_message", **message)
+        if self.config.engine == "swarm":
+            self._swarm_follow_up(messages)
+            self.budget.checkpoint()
+            return
         if self.state["phase"] != "plan":
             self.state["round"] += 1
         self.state["phase"] = "plan"
@@ -531,7 +535,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             # confirmed by two, so nothing blocks.
             self.store.event("review_panel", passed=True, votes=votes, confirmed=[])
             lone = [f for r in failed for f in r.findings]
-            return Review(passed=True, findings=["(не подтверждено панелью) " + f for f in lone][:12])
+            return Review(passed=True, findings=["(not confirmed by the panel) " + f for f in lone][:12])
         consensus = self._structured("review-consensus",
             "You merge a review panel. Confirm a finding ONLY if at least two reviewers raised the same problem "
             "in substance (wording may differ). Drop findings only one reviewer raised. If nothing is confirmed, "
@@ -553,7 +557,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 continue
             files = self._artifacts_for(key)
             parts.append(f"## {key}\n{str(record.get('answer', ''))[:4000]}"
-                         + ("\nФайлы: " + ", ".join(files) if files else ""))
+                         + ("\nFiles: " + ", ".join(files) if files else ""))
         return "\n\n".join(parts)
 
     def _wait(self, seconds: float):
@@ -572,17 +576,17 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         if not (self.state.get("draft") or "").strip():
             partial = self._specialist_results()
             if not partial:
-                self.state.update(status="failed", error="Завершено автономно без результата: " + reason)
+                self.state.update(status="failed", error="Finished autonomously without a result: " + reason)
                 self.store.event("autonomous_finish", reason=reason, delivered=False)
                 return
             # The specialists' work is real even when nothing assembled it:
             # hand it over as it is rather than throw it away.
-            self.state["draft"] = ("Итоговая сборка и проверка не выполнены — ниже результаты "
-                                   "специалистов как есть.\n\n" + partial)
+            self.state["draft"] = ("Final integration and verification did not run — below are the "
+                                   "specialists' results as they are.\n\n" + partial)
         findings = (self.state["reviews"][-1]["findings"] if self.state["reviews"] else [])
-        note = "\n\n---\nЗавершено автономно: " + reason + "."
+        note = "\n\n---\nFinished autonomously: " + reason + "."
         if findings:
-            note += "\nНе подтверждено проверкой:\n" + "\n".join("- " + f for f in findings[:12])
+            note += "\nNot confirmed by verification:\n" + "\n".join("- " + f for f in findings[:12])
         self.state["draft"] = (self.state.get("draft") or "") + note
         self.state["status"] = "completed"
         self.store.event("autonomous_finish", reason=reason, findings=findings[:12])
@@ -700,14 +704,14 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         lesson = {"time": datetime.now(timezone.utc).isoformat(), "run": self.store.directory.name,
                   "task": self.state["task"][:500], "status": status, "rounds": self.state.get("round"),
                   "passed": bool(last.get("passed")) and status == "completed"
-                            and not str(self.state.get("draft", "")).count("Завершено автономно"),
+                            and not str(self.state.get("draft", "")).count("Finished autonomously"),
                   "dead_ends": [e["text"] for e in self.state.get("board", []) if e["kind"] == "dead_end"][:8],
                   "findings": [] if last.get("passed") else list(last.get("findings", []))[:8],
                   "error": self.state.get("error"),
                   "families_used": self.state.get("families_used", {}),
                   "kind_stats": self.state.get("kind_stats", {})}
         if self.config.engine == "swarm":
-            goal = self.state.get("tasks", {}).get("goal", {})
+            goal = self.state.get("tasks", {}).get(self.state.get("goal_id", "goal"), {})
             lesson["passed"] = goal.get("status") == "done" and status == "completed"
         try:
             with self._memory_path().open("a") as handle:
@@ -723,7 +727,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             return
         assumptions = [e["text"] for e in self.state.get("board", []) if e["kind"] == "assumption"]
         if assumptions and self.state.get("draft"):
-            self.state["draft"] += "\n\n---\nДопущения роя:\n" + "\n".join("- " + a for a in assumptions[:12])
+            self.state["draft"] += "\n\n---\nSwarm assumptions:\n" + "\n".join("- " + a for a in assumptions[:12])
             self.state["assumptions_appended"] = True
 
     def _task_context(self):

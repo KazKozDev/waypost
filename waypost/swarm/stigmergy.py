@@ -44,7 +44,10 @@ AGENT_RULES = (
     "dead end.\n"
     "- kind=conflict: you are integrating subtask results and two of them contradict; between = "
     "their two ids, answer = what they disagree on.\n"
-    "If you have subtask results, integrate them into your result instead of redoing them."
+    "If you have subtask results, integrate them into your result instead of redoing them.\n"
+    "If the board shows earlier_in_this_conversation, your task is the user's next message in that "
+    "conversation: it refers to that earlier work. Open its files and change or extend them — do not "
+    "start over unless asked. user_corrections_to_the_current_goal come from the user: follow them."
 )
 
 # How an independent agent checks each kind of work: outside evidence, not
@@ -109,11 +112,18 @@ class StigmergyMixin:
     def _tasks(self) -> dict:
         return self.state.setdefault("tasks", {})
 
+    def _goal_id(self) -> str:
+        """The goal of the current turn: each follow-up is a new goal."""
+        return self.state.get("goal_id", "goal")
+
     def _new_task(self, tid: str, goal: str, kind: str = "build", parent: str | None = None,
-                  depends_on=(), depth: int = 0) -> dict:
+                  depends_on=(), depth: int = 0, fresh: bool = False) -> dict:
         tasks = self._tasks()
         fp = _fingerprint(goal)
-        twin = next((t for t in tasks.values() if t["fp"] == fp and t["status"] in ("done", "dead_end")), None)
+        # A follow-up repeated word for word asks for the work again, not
+        # for the old answer.
+        twin = None if fresh else next(
+            (t for t in tasks.values() if t["fp"] == fp and t["status"] in ("done", "dead_end")), None)
         task = {"id": tid, "goal": goal, "kind": kind if kind in KINDS or kind == "auto" else "build",
                 "parent": parent,
                 "depends_on": list(depends_on), "depth": depth, "fp": fp, "status": "needed",
@@ -161,6 +171,45 @@ class StigmergyMixin:
                 t["status"] = "needed"
                 self.store.event("task_ready_to_integrate", task=t["id"])
 
+    def _swarm_follow_up(self, messages: list[dict]):
+        """The user wrote into this run. After the goal is finished that is
+        the next request of the same conversation: a new goal on the same
+        board, workspace and files. While the goal is still being worked on
+        it is a correction every agent of the goal sees."""
+        tasks = self._tasks()
+        text = "\n\n".join(m["text"] for m in messages)
+        goal = tasks.get(self._goal_id())
+        if goal is None or goal["status"] not in ("done", "dead_end"):
+            self.state.setdefault("corrections", []).append(text)
+            return
+        turn = self.state["turn"] = self.state.get("turn", 1) + 1
+        tid = f"goal{turn}"
+        self.state.setdefault("turns", [{"goal": "goal", "request": self.state["task"]}]).append(
+            {"goal": tid, "request": text})
+        self.state["goal_id"] = tid
+        self.state["corrections"] = []
+        self.state["swarm_stale"] = 0
+        self.state["round"] = self.state.get("round", 1) + 1
+        self._new_task(tid, text, kind="auto", fresh=True)
+
+    def _conversation(self) -> list[dict]:
+        """Earlier requests of this run and what the swarm answered them."""
+        tasks = self._tasks()
+        turns = self.state.get("turns") or []
+        return [{"request": t["request"][:2000], "status": tasks[t["goal"]]["status"],
+                 "result": tasks[t["goal"]]["result"][:3000], "files": tasks[t["goal"]]["files"]}
+                for t in turns if t["goal"] != self._goal_id() and t["goal"] in tasks]
+
+    def _goal_tree(self) -> set[str]:
+        tasks = self._tasks()
+        tree, todo = set(), [self._goal_id()]
+        while todo:
+            tid = todo.pop()
+            if tid in tasks and tid not in tree:
+                tree.add(tid)
+                todo += tasks[tid]["children"] + [d for d in tasks[tid]["depends_on"] if d in tasks]
+        return tree
+
     # ---------------------------------------------------------------- step
     def _swarm_step(self):
         tasks = self._tasks()
@@ -175,7 +224,7 @@ class StigmergyMixin:
                     t["status"] = "needed"
             self.state["swarm_recovered"] = True
         self._wake_parents()
-        goal = tasks["goal"]
+        goal = tasks[self._goal_id()]
         if goal["status"] in ("done", "dead_end"):
             self._swarm_finish(goal)
             return
@@ -204,36 +253,43 @@ class StigmergyMixin:
     def _swarm_finish(self, goal: dict, reason: str = ""):
         if goal["status"] == "dead_end" and goal.get("gave_up"):
             # Honest: the swarm failed to finish; the task is not impossible.
-            self.state["draft"] = (f"Не доделано за {goal['attempts']} попытки. Причина: {goal['result']}\n"
-                                   "Ниже — что успели сделать.")
+            self.state["draft"] = (f"Not finished after {goal['attempts']} attempts. Reason: {goal['result']}\n"
+                                   "Below is what was done.")
         elif goal["status"] == "dead_end":
-            self.state["draft"] = "Невозможно в этой среде: " + goal["result"]
+            self.state["draft"] = "Not possible in this environment: " + goal["result"]
         else:
             self.state["draft"] = goal["result"] or self._partial_results()
-        wrote_code = any(f.endswith(".py") for t in self._tasks().values() for f in t["files"])
-        ran = any(t["verified"] for t in self._tasks().values())
+        mine = [t for tid, t in self._tasks().items() if tid in self._goal_tree()]
+        wrote_code = any(f.endswith(".py") for t in mine for f in t["files"])
+        ran = any(t["verified"] for t in mine)
         if goal["status"] == "done" and wrote_code and not ran and self.config.allow_python:
-            self.state["draft"] += "\n\n---\nНе проверено запуском."
+            self.state["draft"] += "\n\n---\nNot verified by running."
         self.state["draft"] += self._package_files()
         if reason:
             self._finish_best_effort(reason)
-            return
-        self.state["status"] = "completed"
-        self.store.event("swarm_done", goal_status=goal["status"], verified=goal["verified"])
+        else:
+            self.state["status"] = "completed"
+            self.store.event("swarm_done", goal_status=goal["status"], verified=goal["verified"])
+        if self.state["status"] == "completed":
+            # In the event log, so every answer of the conversation stays in
+            # the transcript, not only the latest one.
+            self.store.event("swarm_result", round=self.state["round"], text=self.state["draft"])
 
     def _package_files(self) -> str:
         """The product is the files, whatever the agent chose to say: list
         them and include the code. Build byproducts are not the product."""
         noise = ("__pycache__", ".dist-info", "/.", "Library/Caches", "/include/", "/bin/", "/lib/")
-        tasks = self._tasks().values()
+        tree = self._goal_tree()
+        tasks = [t for tid, t in self._tasks().items() if tid in tree]
         files = sorted({f for t in tasks if t["status"] == "done" for f in t["files"] if not any(n in f for n in noise)})
-        if not files and self._tasks()["goal"]["status"] != "done":
+        if not files and self._tasks()[self._goal_id()]["status"] != "done":
             # The goal was not finished: show what the attempts left on disk.
-            files = sorted({f for key in self.state.get("records", {}) if key.startswith("t:")
+            files = sorted({f for key in self.state.get("records", {})
+                            if key.startswith("t:") and key.split(":")[1] in tree
                             for f in self._artifacts_for(key) if not any(n in f for n in noise)})
         if not files:
             return ""
-        parts = ["\n\n---\nФайлы результата:\n" + "\n".join(f"- {f}" for f in files)]
+        parts = ["\n\n---\nResult files:\n" + "\n".join(f"- {f}" for f in files)]
         code = [f for f in files if f.endswith((".py", ".md", ".txt", ".json", ".toml"))][:4]
         for f in code:
             try:
@@ -246,7 +302,9 @@ class StigmergyMixin:
         return "\n".join(parts)
 
     def _partial_results(self) -> str:
-        done = [t for t in self._tasks().values() if t["status"] == "done" and t["id"] != "goal"]
+        tree = self._goal_tree()
+        done = [t for t in self._tasks().values()
+                if t["status"] == "done" and t["id"] in tree and t["id"] != self._goal_id()]
         return "\n\n".join(f"## {t['id']}\n{t['result'][:4000]}" for t in done)
 
     # ---------------------------------------------------------------- work
@@ -256,7 +314,7 @@ class StigmergyMixin:
         while parent:
             chain.append(tasks[parent]["goal"][:500])
             parent = tasks[parent].get("parent")
-        return {
+        brief = {
             "your_task": {"id": task["id"], "goal": task["goal"], "kind": task["kind"]},
             "goals_above": chain,
             "subtask_results": [{"id": c, "status": tasks[c]["status"], "result": tasks[c]["result"][:4000],
@@ -269,6 +327,14 @@ class StigmergyMixin:
                           for t in tasks.values() if t["status"] == "dead_end"][-8:],
             "notes_from_previous_attempts": task["notes"][-3:],
         }
+        if conversation := self._conversation():
+            # A follow-up means nothing without what it follows: "make it
+            # faster" is about the game written one turn ago, whose files
+            # are still in the workspace.
+            brief["earlier_in_this_conversation"] = conversation
+        if corrections := self.state.get("corrections"):
+            brief["user_corrections_to_the_current_goal"] = corrections[-5:]
+        return brief
 
     def _swarm_work(self, task: dict):
         twin = self._tasks().get(task.get("twin") or "")
@@ -376,7 +442,7 @@ class StigmergyMixin:
                                              + "\n- ".join(problems[:8]))
                         task["status"] = "needed"
                         return
-                    answer += "\n\n---\nНе подтверждено проверкой:\n" + "\n".join("- " + p for p in problems[:8])
+                    answer += "\n\n---\nNot confirmed by verification:\n" + "\n".join("- " + p for p in problems[:8])
                 verified = ok
         task.update(status="done", result=answer, files=files, verified=verified, work_kind=kind)
         self.store.event("mark_done", task=task["id"], verified=verified, files=files, work_kind=kind)

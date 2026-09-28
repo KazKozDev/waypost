@@ -422,6 +422,7 @@ async def lifespan(app: FastAPI):
         neighbors=neighbors,
         enable_shadow=settings.enable_shadow,
         shadow_budget=settings.shadow_budget,
+        registry=registry,
         deadlines={
             "interactive": settings.deadline_interactive_s,
             "code_completion": settings.deadline_code_s,
@@ -505,13 +506,27 @@ async def lifespan(app: FastAPI):
         #   quarantine — resurrection: a model removed on a bad day gets
         #                one call a day to prove it is back. Without this
         #                the pool only ever shrinks.
-        targets = [o for o in registry.usable() if not o.is_local]
+        # Probing costs requests against free daily quotas, and a restart
+        # used to re-probe the whole pool a minute after startup. Skip what
+        # was measured within the interval; of the usable pool, re-measure
+        # only what carries traffic — an idle model's last measurement
+        # (kept up to a week) still stands, and real attempts keep its
+        # reliability current anyway.
+        interval_s = settings.probe_interval_h * 3600
+        fresh = set(latest_probes(settings.db_path, max_age_s=interval_s))
+        measured = set(latest_probes(settings.db_path))
+        used = set(telemetry.attempt_counts(window_s=86_400))
+        targets = [
+            o for o in registry.usable()
+            if not o.is_local and (o.key in used or o.key not in measured)
+        ]
         targets += [o for o in registry.by_lifecycle("candidate") if not o.is_local]
         targets += [
             o
             for o in registry.quarantined(settings.resurrect_after_h * 3600)
             if not o.is_local
         ]
+        targets = list({o.key: o for o in targets if o.key not in fresh}.values())
         if not targets:
             return []
         results = await probe_all(adapter, targets)
@@ -1141,8 +1156,9 @@ async def run_chat(req: ChatRequest, meta: RouterMeta | None = None) -> dict:
                     except Exception as exc:  # noqa: BLE001
                         log.debug("thinking escalation failed: %s", exc)
 
+            light = req.escalation == "light"
             # Step 2: Self-Consistency for verifiable tasks (code, json, math)
-            if not ok and settings.enable_ensemble and plan:
+            if not ok and settings.enable_ensemble and plan and not light:
                 if profile.task_class in ("code", "math", "extraction", "json"):
                     log.info(
                         "ESCALATE self-consistency: sampling %s (n=%d)",
@@ -1182,9 +1198,12 @@ async def run_chat(req: ChatRequest, meta: RouterMeta | None = None) -> dict:
             # answer that passes the same check is taken.
             if not ok and len(plan) > 1:
                 tried = {f"{meta.provider}/{meta.model}"}
+                alternatives = 1 if light else settings.max_attempts
                 for cand in plan[: settings.max_attempts]:
                     if cand.offering.key in tried:
                         continue
+                    if len(tried) > alternatives:
+                        break
                     tried.add(cand.offering.key)
                     try:
                         alt = await app.state.executor.execute(req, profile, [cand], meta)
@@ -1202,7 +1221,7 @@ async def run_chat(req: ChatRequest, meta: RouterMeta | None = None) -> dict:
                     )
 
             # Step 4: Fan-out ensemble across diverse families if still failing
-            if not ok and settings.enable_ensemble and len(plan) > 1:
+            if not ok and settings.enable_ensemble and len(plan) > 1 and not light:
                 log.info(
                     "ESCALATE fan-out: dispatching diverse ensemble across %d models",
                     len(plan),
@@ -1654,7 +1673,7 @@ async def list_models(request: Request):
 
 
 # Logo/favicon for HTML pages. Load the PNG (macos/icon-96.png)
-# at startup; if the file is missing — fall back to an inline-SVG signpost.
+# at startup; if the file is missing — fall back to an inline-SVG cross.
 _LOGO_PNG = "macos/icon-96.png"
 if _os.path.exists(_LOGO_PNG):
     with open(_LOGO_PNG, "rb") as _f:
@@ -1666,8 +1685,8 @@ else:
         '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" '
         'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
         'stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px">'
-        '<circle cx="12" cy="12" r="10"/>'
-        '<polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>'
+        '<path d="M8.5 2.5h7v6h6v7h-6v6h-7v-6h-6v-7h6z"/>'
+        '<path d="M12 5v2M12 17v2M5 12h2M17 12h2" stroke-linecap="butt"/>'
         "</svg>"
     )
     _FAVICON = "data:image/svg+xml," + _LOGO.replace('"', "'").replace(
@@ -1979,7 +1998,7 @@ def _nav_header(active: str = "chat") -> str:
   </a>
   <nav class="nav-tabs">
     <a href="/chat" class="nav-tab {'active' if active == 'chat' else ''}">Chat</a>
-    <a href="/swarm" class="nav-tab {'active' if active == 'swarm' else ''}">Рой</a>
+    <a href="/swarm" class="nav-tab {'active' if active == 'swarm' else ''}">Swarm</a>
     <a href="/dashboard" class="nav-tab {'active' if active == 'dashboard' else ''}">Dashboard</a>
     <a href="/providers" class="nav-tab {'active' if active == 'providers' else ''}">Providers</a>
     <a href="/setup" class="nav-tab {'active' if active == 'setup' else ''}">Setup</a>
@@ -3715,6 +3734,15 @@ async def swarm_events(run_id: str, offset: int = 0):
         return app.state.swarm_service.events(run_id, offset)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/v1/swarm/runs/{run_id}")
+async def swarm_delete(run_id: str):
+    try:
+        app.state.swarm_service.delete(run_id)
+        return {"deleted": run_id}
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/v1/swarm/runs/{run_id}/messages")

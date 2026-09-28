@@ -108,7 +108,8 @@ providers:
         ttft_p50_ms: 2800
 
   # ----------------------------------------------------------------- Groq
-  # LPU chips: the lowest TTFT. 30 RPM / 14.4k RPD.
+  # LPU chips: the lowest TTFT. 30 RPM / 14.4k RPD. Checked 2026-09-28:
+  # kimi-k2-instruct and compound(-mini) are gone from this key (404).
   - name: groq
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
@@ -116,30 +117,38 @@ providers:
     free: true
     limits: { rpm: 30, rpd: 1000, tpm: 6000 }
     models:
-      - id: moonshotai/kimi-k2-instruct
+      - id: openai/gpt-oss-120b
         tier: L
         ctx_window: 131072
+        max_output: 65536
         caps: [tools, json, stream]
-        quality_score: 0.80
-        quality: { code: 0.88, reasoning: 0.85, chat: 0.78, extraction: 0.75 }
+        quality_score: 0.82
+        quality: { code: 0.86, reasoning: 0.84, chat: 0.80, extraction: 0.78 }
         ttft_p50_ms: 300
-      - id: groq/compound
+      - id: qwen/qwen3.8-27b
         tier: M
         ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.80
+        ttft_p50_ms: 300
+      - id: qwen/qwen3.6-27b
+        tier: M
+        ctx_window: 131072
+        max_output: 16384
         caps: [tools, json, stream]
         quality_score: 0.76
-        quality: { chat: 0.80, extraction: 0.78, code: 0.70, reasoning: 0.72 }
-        ttft_p50_ms: 250
-      - id: groq/compound-mini
-        tier: S
+        ttft_p50_ms: 300
+      - id: openai/gpt-oss-20b
+        tier: M
         ctx_window: 131072
+        max_output: 65536
         caps: [tools, json, stream]
-        quality_score: 0.55
-        quality: { chat: 0.62, extraction: 0.60, code: 0.40, reasoning: 0.42 }
-        ttft_p50_ms: 180
+        quality_score: 0.70
+        ttft_p50_ms: 200
       - id: allam-2-7b
         tier: S
-        ctx_window: 8192
+        ctx_window: 4096
         caps: [json, stream]
         quality_score: 0.45
         ttft_p50_ms: 150
@@ -173,63 +182,35 @@ providers:
         ttft_p50_ms: 400
 
   # -------------------------------------------------------------- Cerebras
-  # WSE chips, 1M tokens/day, 8K context on free.
-  - name: cerebras
-    base_url: https://api.cerebras.ai/v1
-    api_key_env: CEREBRAS_API_KEY
-    trains_on_data: true
-    free: true
-    limits: { rpm: 15, rpd: 1000, tpm: 30000 }
-    models:
-      - id: gpt-oss-120b
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.82
-        quality: { code: 0.88, reasoning: 0.84, chat: 0.80, extraction: 0.78 }
-        ttft_p50_ms: 400
-      - id: llama3.1-70b
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.78
-        quality: { chat: 0.80, extraction: 0.78, code: 0.72, reasoning: 0.74 }
-        ttft_p50_ms: 350
-      - id: gemma-4-31b
-        tier: M
-        ctx_window: 131072
-        caps: [tools, json, vision, stream]
-        quality_score: 0.80
-        quality: { chat: 0.82, extraction: 0.80, code: 0.74, reasoning: 0.76 }
-        ttft_p50_ms: 300
+  # Removed 2026-09-28: nothing on this key answers for free — gpt-oss-120b
+  # and qwen-3.8-27b return 402 (billing required), llama3.1-70b and
+  # gemma-4-31b are archived (404). Put the section back after adding
+  # billing: base_url https://api.cerebras.ai/v1, api_key_env CEREBRAS_API_KEY.
 
   # -------------------------------------------------------------- Mistral
   # Experiment plan: ~1B tokens/month, ~1 RPS. Data may go to training.
+  # Checked 2026-09-28: mistral-large is not in this tier (403), and
+  # mistral-small / mistral-medium / magistral have a limit of 0 requests
+  # per minute here (x-ratelimit-limit-req-minute: 0) — never available.
   - name: mistral
     base_url: https://api.mistral.ai/v1
     api_key_env: MISTRAL_API_KEY
     trains_on_data: true
     free: true
-    limits: { rpm: 60, tpm: 500000 }
+    limits: { rpm: 30, tpm: 500000 }
     models:
-      - id: mistral-large-latest
-        tier: L
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 1200
-      - id: mistral-small-latest
-        tier: M
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.76
-        ttft_p50_ms: 800
       - id: codestral-latest
         tier: M
         ctx_window: 256000
         caps: [tools, json, stream]
         quality_score: 0.80
         ttft_p50_ms: 900
+      - id: ministral-14b-latest
+        tier: M
+        ctx_window: 256000
+        caps: [tools, json, stream]
+        quality_score: 0.68
+        ttft_p50_ms: 600
       - id: ministral-8b-latest
         tier: S
         ctx_window: 256000
@@ -267,21 +248,9 @@ providers:
 
 
   # ---------------------------------------------------------- SiliconFlow
-  # Chinese host, free DeepSeek/Qwen. 30 RPM / 60K TPM.
-  - name: siliconflow
-    base_url: https://api.siliconflow.cn/v1
-    api_key_env: SILICONFLOW_API_KEY
-    trains_on_data: true
-    free: true
-    limits: { rpm: 30, tpm: 60000 }
-    models:
-      - id: deepseek-ai/DeepSeek-R1-Distill-Qwen-7B
-        tier: S
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.55
-        quality: { reasoning: 0.70, code: 0.62, chat: 0.50, extraction: 0.55 }
-        ttft_p50_ms: 800
+  # Removed 2026-09-28: the key is rejected (401 "Token is invalid"). Put
+  # the section back with a new key: base_url https://api.siliconflow.cn/v1,
+  # api_key_env SILICONFLOW_API_KEY.
 
   # --------------------------------------------------------------- Zhipu
   # GLM-4.7-Flash: 200K context for free, 1 concurrent request.
@@ -308,13 +277,18 @@ providers:
         ttft_p50_ms: 1100
 
   # -------------------------------------------------------------- Ollama
-  # Cloud Ollama hosting (ollama.com). Free tier / quotas available.
-  # Models with 'cloud/' prefix are cloud models; all other models are local.
+  # Cloud Ollama hosting (ollama.com). Pinned to the models the free tier
+  # actually serves (checked 2026-09-28: the other 11 in the catalog answer
+  # 402 "not included in your free usage"). discover: false keeps the rest
+  # of the catalog out — it churns (410 retired, 402 paid) and every stray
+  # entry cost a rung of the ladder. 'cloud/' is Waypost's marker; the wire
+  # id drops it. Caps are checked by the probe, which strips what fails.
   - name: ollama
     base_url: https://ollama.com/v1
     api_key_env: OLLAMA_API_KEY
     trains_on_data: false
     free: true
+    discover: false
     models:
       - id: cloud/gpt-oss:120b
         tier: L
@@ -322,48 +296,24 @@ providers:
         caps: [tools, json, stream]
         quality_score: 0.82
         ttft_p50_ms: 1900
-      - id: cloud/qwen3.5:397b
+      - id: cloud/nemotron-3-super
         tier: L
         ctx_window: 131072
         caps: [tools, json, stream]
-        quality_score: 0.85
-        ttft_p50_ms: 2000
+        quality_score: 0.82
+        ttft_p50_ms: 2500
+      - id: cloud/nemotron-3-ultra
+        tier: L
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.84
+        ttft_p50_ms: 5000
       - id: cloud/gemma4:31b
         tier: M
         ctx_window: 262144
         caps: [tools, json, vision, stream]
         quality_score: 0.80
         ttft_p50_ms: 1500
-      - id: cloud/glm-5.2
-        tier: L
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.85
-        ttft_p50_ms: 2300
-      - id: cloud/minimax-m3
-        tier: L
-        ctx_window: 1048576
-        caps: [tools, json, vision, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2600
-      - id: cloud/kimi-k3
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2000
-      - id: cloud/deepseek-v4-flash:0731
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 1800
-      - id: cloud/mistral-large-3:675b
-        tier: L
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2000
       - id: cloud/gpt-oss:20b
         tier: M
         ctx_window: 131072

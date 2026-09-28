@@ -240,7 +240,7 @@ def test_the_result_carries_the_product_files(tmp_path):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [write("snake.py", "print('snake')"), RUN, final("pip output: installed pygame")]})
     assert state["status"] == "completed"
-    assert "Файлы результата" in state["draft"] and "artifacts/t/goal/1/snake.py" in state["draft"]
+    assert "Result files" in state["draft"] and "artifacts/t/goal/1/snake.py" in state["draft"]
     assert "print('snake')" in state["draft"]
 
 
@@ -320,7 +320,7 @@ def test_two_failed_checks_deliver_with_the_problems_attached(tmp_path):
         "t:goal:2": [final_kind("A letter of 60 words.", "write")],
         "v:goal:2": [final("PROBLEMS: 60 words, the task asks for 120-150")]})
     assert state["status"] == "completed" and state["tasks"]["goal"]["verified"] is False
-    assert "Не подтверждено проверкой" in state["draft"] and "120-150" in state["draft"]
+    assert "Not confirmed by verification" in state["draft"] and "120-150" in state["draft"]
 
 
 def test_a_missing_checker_does_not_block_the_work(tmp_path):
@@ -449,7 +449,7 @@ def test_giving_up_is_reported_as_unfinished_with_the_files(tmp_path):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [write("ttt.py", "print(1)")] + stuck,
         "t:goal:2": stuck, "t:goal:3": stuck})
-    assert state["draft"].startswith("Не доделано за 3 попытки")
+    assert state["draft"].startswith("Not finished after 3 attempts")
     assert "Невозможно" not in state["draft"] and "ttt.py" in state["draft"]
 
 
@@ -480,3 +480,30 @@ def test_router_puts_the_preferred_model_first_while_alive(tmp_path):
     mine.dead_streak = 1  # not alive: no longer first
     assert router.plan(req, classify_l0(req))[0].offering.key == "a/big"
     assert "prefer_model" not in req.provider_payload("m")
+
+
+def test_a_message_after_the_goal_is_done_continues_the_same_conversation(tmp_path):
+    from waypost.swarm.store import RunStore
+    backend = Script({"t:goal:1": [write("game.py"), RUN, final("the game")],
+                      "t:goal2:1": [RUN, final("faster game")]})
+    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory)
+    assert engine.run("Tetris in python")["draft"].startswith("the game")
+    RunStore(tmp_path).update_control(message="make it faster")
+    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run(resume=True)
+    assert state["status"] == "completed" and state["draft"].startswith("faster game")
+    assert state["goal_id"] == "goal2" and state["tasks"]["goal2"]["goal"] == "make it faster"
+    brief = json.loads(backend.prompts["t:goal2:1"][0].split("\nOBSERVATIONS:")[0])
+    earlier = brief["earlier_in_this_conversation"]
+    assert earlier[0]["request"] == "Tetris in python" and earlier[0]["result"].startswith("the game")
+    assert any(f.endswith("game.py") for f in earlier[0]["files"])
+    events = [json.loads(l) for l in (tmp_path / "events.jsonl").read_text().splitlines()]
+    results = [e["text"] for e in events if e["event"] == "swarm_result"]
+    assert len(results) == 2 and results[0].startswith("the game") and results[1].startswith("faster game")
+
+
+def test_a_message_while_the_goal_is_worked_on_is_a_correction(tmp_path):
+    from waypost.swarm.store import RunStore
+    RunStore(tmp_path).update_control(message="in Russian, please")
+    state, backend, events = run(tmp_path, {"t:goal:1": [final("42")], "v:goal:1": [final("VERIFIED")]})
+    assert "goal2" not in state["tasks"]
+    assert "in Russian, please" in backend.prompts["t:goal:1"][0]

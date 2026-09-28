@@ -81,6 +81,9 @@ class Offering:
 
     weight: float = 1.0  # manual preference multiplier
     enabled: bool = True
+    # False: the provider's models are exactly the manifest's — discovery
+    # does not add what its /models lists. For a pool chosen by hand.
+    discover: bool = True
 
     # Lifecycle. An offering is not simply present or absent: a model that
     # answered 403 once may be back in an hour, and a model discovery
@@ -265,6 +268,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         ttft_p50_ms=model.get("ttft_p50_ms", 1500.0),
         weight=model.get("weight", 1.0),
         enabled=model.get("enabled", True),
+        discover=provider.get("discover", True),
         runtime_available=model.get("runtime_available", not is_local),
         prompt_cache=model.get("prompt_cache", provider.get("prompt_cache", "auto")),
         concurrency=model.get("concurrency", provider.get("concurrency")),

@@ -53,21 +53,288 @@ if not _GLYPH_URI:
 
 FAVICON = _LOGO_URI
 LOGO = f'<img src="{_LOGO_URI}" width="22" height="22" alt="Waypost" style="border-radius:4px;flex-shrink:0;vertical-align:middle;object-fit:cover;">'
-# Chat avatar: the signpost drawn as an outline instead of the app icon.
-# The app icon is a dark rounded square — at 22px next to a line of text it
-# reads as a black block, and it cannot follow the light/dark theme. This
-# inherits currentColor, so one mark serves both themes.
+# Chat avatar: the Waypost cross drawn as an outline instead of the app icon.
+# The app icon is a dark square — at 22px next to a line of text it reads as
+# a black block, and it cannot follow the light/dark theme. This inherits
+# currentColor, so one mark serves both themes.
 AVATAR_MARK = (
     '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" '
-    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
     'stroke-linejoin="round" aria-label="Waypost" role="img">'
-    '<path d="M7 3v18"/>'
-    '<path d="M7 5.5h9.5l2.5 2.75-2.5 2.75H7"/>'
-    '<path d="M7 13.5h6.5l2.5 2.75-2.5 2.75H7"/>'
+    '<path d="M8.5 2.5h7v6h6v7h-6v6h-7v-6h-6v-7h6z"/>'
+    '<path d="M12 5v2M12 17v2M5 12h2M17 12h2" stroke-linecap="butt"/>'
     "</svg>"
 )
 
 LOGO_LARGE = f'<img src="{_GLYPH_URI}" width="70" height="70" alt="Waypost" style="object-fit:contain;">'
+
+# Markdown shared by the Chat and Swarm tabs: styles scoped to `.md`, and a
+# small GFM renderer. Everything is HTML-escaped first — model output never
+# reaches the page as markup; only http(s) links become anchors.
+MARKDOWN_CSS = r"""
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 {
+  font-family: var(--font-sans);
+  margin: 16px 0 8px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+.md > :first-child { margin-top: 0; }
+.md h1 { font-size: 19px; }
+.md h2 { font-size: 16px; }
+.md h3 { font-size: 14px; }
+.md h4, .md h5, .md h6 { font-size: 13px; }
+.md p { margin: 0 0 12px; }
+.md > :last-child { margin-bottom: 0; }
+.md ul, .md ol { margin: 6px 0 12px; padding-left: 22px; }
+.md li { margin-bottom: 4px; }
+.md li > ul, .md li > ol { margin: 4px 0 0; }
+.md li.task { list-style: none; margin-left: -20px; }
+.md li.task input { margin-right: 6px; vertical-align: -1px; }
+.md li.task > p:first-of-type { display: inline; }
+.md a { color: var(--brand); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--text-muted); }
+.md a:hover { text-decoration-color: currentColor; }
+.md hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+.md blockquote {
+  margin: 12px 0;
+  padding: 6px 14px;
+  border-left: 3px solid var(--text-muted);
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.md blockquote > :last-child { margin-bottom: 0; }
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.md .md-table { overflow-x: auto; margin: 10px 0 14px; }
+.md table { border-collapse: collapse; font-size: 0.95em; }
+.md th, .md td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.md th { background: var(--bg-subtle); font-weight: 600; }
+.code-block-wrap {
+  position: relative;
+  margin: 14px 0;
+  background: #18181b;
+  border-radius: var(--radius-md);
+  border: 1px solid #27272a;
+  overflow: hidden;
+}
+.code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: #27272a;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #a1a1aa;
+  border-bottom: 1px solid #3f3f46;
+}
+.btn-copy {
+  background: transparent;
+  border: 1px solid #3f3f46;
+  border-radius: 4px;
+  color: #d4d4d8;
+  font-size: 10.5px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.btn-copy:hover {
+  background: #3f3f46;
+  color: #fff;
+}
+.code-block-wrap pre {
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  background: transparent;
+}
+.code-block-wrap code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  color: #f4f4f5;
+  background: transparent;
+  padding: 0;
+  border: none;
+  white-space: pre;
+}
+"""
+
+MARKDOWN_JS = r"""
+const MD_ESC = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+const mdEsc = s => String(s).replace(/[&<>"']/g, c => MD_ESC[c]);
+const MD_FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([^`\s]*)/;
+const MD_HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const MD_HR = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
+const MD_QUOTE = /^\s{0,3}>\s?/;
+const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+const MD_TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const mdIndent = l => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+
+function mdInline(s) {
+  const stash = [];
+  const keep = html => '\u0000' + (stash.push(html) - 1) + '\u0000';
+  s = s.replace(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g, (m, t, c) => keep('<code>' + mdEsc(c.trim()) + '</code>'));
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/g,
+    (m, t, u) => keep('<a href="' + mdEsc(u) + '" target="_blank" rel="noopener noreferrer">' + mdInline(t) + '</a>'));
+  s = s.replace(/<(https?:\/\/[^\s>]+)>|\bhttps?:\/\/[^\s<]*[^\s<.,;:!?'")\]]/g, (m, u) => {
+    const url = u || m;
+    return keep('<a href="' + mdEsc(url) + '" target="_blank" rel="noopener noreferrer">' + mdEsc(url) + '</a>');
+  });
+  s = mdEsc(s)
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, '$1<strong>$2</strong>')
+    .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![\w*])/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_(?=[^\s_])([^_]*?[^\s_])_(?!\w)/g, '$1<em>$2</em>')
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '<del>$1</del>');
+  return s.replace(/\u0000(\d+)\u0000/g, (m, i) => stash[+i]);
+}
+
+function mdCells(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  return s.split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+}
+
+function mdStartsBlock(lines, i) {
+  const l = lines[i];
+  return MD_FENCE.test(l) || MD_HEADING.test(l) || MD_HR.test(l) || MD_QUOTE.test(l) || MD_LIST.test(l) ||
+    (l.includes('|') && i + 1 < lines.length && MD_TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-'));
+}
+
+function mdList(lines, i) {
+  const first = lines[i].match(MD_LIST);
+  const base = mdIndent(first[1]);
+  const ordered = /\d/.test(first[2]);
+  const items = [];
+  let loose = false;
+  while (i < lines.length) {
+    let j = i;
+    while (j < lines.length && !lines[j].trim()) j++;
+    const m = j < lines.length && lines[j].match(MD_LIST);
+    if (!m || mdIndent(m[1]) !== base || /\d/.test(m[2]) !== ordered) break;
+    if (j > i && items.length) loose = true;
+    i = j + 1;
+    const content = [m[3]];
+    const col = mdIndent(m[1]) + m[2].length + 1;
+    while (i < lines.length) {
+      const l = lines[i];
+      if (!l.trim()) {
+        let k = i + 1;
+        while (k < lines.length && !lines[k].trim()) k++;
+        if (k < lines.length && mdIndent(lines[k]) > base) { content.push(''); i++; continue; }
+        break;
+      }
+      const ind = mdIndent(l);
+      if (ind > base) { content.push(l.replace(/^\s*/, ' '.repeat(Math.max(0, ind - col)))); i++; continue; }
+      if (content[content.length - 1] !== '' && !mdStartsBlock(lines, i)) { content.push(l.trim()); i++; continue; }
+      break;
+    }
+    items.push(content);
+  }
+  const start = ordered ? parseInt(first[2], 10) : 1;
+  const html = items.map(c => {
+    const task = c[0].match(/^\[([ xX])\]\s+(.*)$/);
+    const box = task ? '<input type="checkbox" disabled' + (task[1] === ' ' ? '' : ' checked') + '> ' : '';
+    const body = task ? [task[2]].concat(c.slice(1)) : c;
+    let inner;
+    if (!loose && !body.includes('')) {
+      let k = 1;
+      while (k < body.length && !mdStartsBlock(body, k)) k++;
+      inner = mdInline(body.slice(0, k).join('\n')).replace(/\n/g, '<br>') + mdBlocks(body.slice(k));
+    } else {
+      inner = mdBlocks(body);
+    }
+    return '<li' + (task ? ' class="task"' : '') + '>' + box + inner + '</li>';
+  }).join('');
+  const tag = ordered ? 'ol' : 'ul';
+  return [i, '<' + tag + (ordered && start !== 1 ? ' start="' + start + '"' : '') + '>' + html + '</' + tag + '>'];
+}
+
+function mdBlocks(lines) {
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    let m;
+    if ((m = line.match(MD_FENCE))) {
+      const fence = m[1];
+      const code = [];
+      i++;
+      const close = new RegExp('^\\s{0,3}' + fence[0] + '{' + fence.length + ',}\\s*$');
+      while (i < lines.length && !close.test(lines[i])) code.push(lines[i++]);
+      i++;
+      const lang = mdEsc(m[2] || 'text');
+      out.push('<div class="code-block-wrap"><div class="code-header"><span>' + lang +
+        '</span><button class="btn-copy" onclick="copyCode(this)">Copy</button></div><pre><code>' +
+        mdEsc(code.join('\n')) + '</code></pre></div>');
+      continue;
+    }
+    if ((m = line.match(MD_HEADING))) {
+      const n = m[1].length;
+      out.push('<h' + n + '>' + mdInline(m[2]) + '</h' + n + '>');
+      i++;
+      continue;
+    }
+    if (MD_HR.test(line)) { out.push('<hr>'); i++; continue; }
+    if (MD_QUOTE.test(line)) {
+      const quote = [];
+      while (i < lines.length && lines[i].trim() && (MD_QUOTE.test(lines[i]) || !mdStartsBlock(lines, i))) quote.push(lines[i++].replace(MD_QUOTE, ''));
+      out.push('<blockquote>' + mdBlocks(quote) + '</blockquote>');
+      continue;
+    }
+    if (MD_LIST.test(line)) {
+      const [next, html] = mdList(lines, i);
+      out.push(html);
+      i = next;
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && MD_TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+      const head = mdCells(line);
+      const align = mdCells(lines[i + 1]).map(c => c.endsWith(':') ? (c.startsWith(':') ? 'center' : 'right') : '');
+      const cell = (tag, c, k) => '<' + tag + (align[k] ? ' style="text-align:' + align[k] + '"' : '') + '>' + mdInline(c) + '</' + tag + '>';
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        const cells = mdCells(lines[i++]);
+        rows.push('<tr>' + head.map((_, k) => cell('td', cells[k] || '', k)).join('') + '</tr>');
+      }
+      out.push('<div class="md-table"><table><thead><tr>' + head.map((c, k) => cell('th', c, k)).join('') +
+        '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>');
+      continue;
+    }
+    const para = [line.trim()];
+    i++;
+    while (i < lines.length && lines[i].trim() && !mdStartsBlock(lines, i)) para.push(lines[i++].trim());
+    out.push('<p>' + mdInline(para.join('\n')).replace(/\n/g, '<br>') + '</p>');
+  }
+  return out.join('');
+}
+
+function renderMarkdown(md) {
+  if (md === null || md === undefined) return '';
+  return mdBlocks(String(md).replace(/\r\n?/g, '\n').split('\n'));
+}
+
+function copyCode(btn) {
+  const pre = btn.parentElement.nextElementSibling;
+  if (!pre) return;
+  navigator.clipboard.writeText(pre.innerText).then(() => {
+    const orig = btn.innerText;
+    btn.innerText = 'Copied!';
+    setTimeout(() => { btn.innerText = orig; }, 1500);
+  });
+}
+"""
 
 
 def theme_css() -> str:
@@ -83,7 +350,7 @@ def theme_css() -> str:
   --text-muted: #8e8b82;
   --accent: #2d2c28;
   --accent-fg: #fbfaf7;
-  --terracotta: #c85a32;
+  --brand: #2b2d30;
   --green: #2a7a4c;
   --green-bg: #edf7f0;
   --amber: #b45309;
@@ -254,14 +521,35 @@ body.macos-app .top-header {
 .badge-fail { background: var(--red-bg); color: var(--red); }
 .badge-info { background: var(--blue-bg); color: var(--blue); }
 .badge-neutral { background: var(--bg-subtle); color: var(--text-secondary); }
-.live-dot {
+/* Status dots — one style everywhere: green = ready or working,
+   amber = paused or stopped, red = needs attention. */
+.live-dot, .status-dot, .model-indicator {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  flex-shrink: 0;
   background: var(--green);
-  box-shadow: 0 0 0 2px rgba(42, 122, 76, 0.2);
+  box-shadow: 0 0 0 2px rgba(42, 122, 76, 0.18);
+}
+.live-dot, .status-dot.running, .status-dot.starting {
   animation: pulse-dot 2s infinite ease-in-out;
+}
+.status-dot.paused, .status-dot.interrupted {
+  background: var(--amber);
+  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.18);
+}
+.status-dot.warn {
+  background: var(--amber);
+  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.18);
+}
+.status-dot.idle {
+  background: var(--border);
+  box-shadow: none;
+}
+.status-dot.failed, .status-dot.needs_attention, .status-dot.budget_exhausted {
+  background: var(--red);
+  box-shadow: 0 0 0 2px rgba(197, 48, 48, 0.18);
 }
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -338,6 +626,99 @@ details[open] .accordion-arrow {
   padding: 0 20px 18px;
   border-top: 1px solid var(--border-light);
 }
+
+/* Page toolbar — the bar under the tabs, the same on every page:
+   context (pills) on the left, status and actions on the right. */
+.page-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 24px;
+  min-height: 50px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border-light);
+}
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  white-space: nowrap;
+  line-height: 17px;
+}
+.tool-pill b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tool-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.tool-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.btn {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 5px 14px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+}
+.btn:hover:not(:disabled) { background: var(--bg-subtle); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.subtle { color: var(--text-secondary); }
+.btn.danger { color: var(--red); }
+.btn.danger:hover:not(:disabled) { background: var(--red-bg); border-color: rgba(197,48,48,0.25); }
+.field {
+  width: 100%;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 15px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.field:focus {
+  border-color: var(--text-muted);
+  box-shadow: 0 0 0 2px rgba(43,45,48,0.08);
+}
+@media (max-width: 760px) {
+  .page-toolbar { padding: 9px 12px; gap: 8px; }
+  .toolbar-group { gap: 8px; }
+}
 """
 
 
@@ -349,7 +730,7 @@ def nav_header(active: str = "chat") -> str:
   </a>
   <nav class="nav-links nav-tabs">
     <a href="/chat" class="nav-link nav-tab {'active' if active == 'chat' else ''}">Chat</a>
-    <a href="/swarm" class="nav-link nav-tab {'active' if active == 'swarm' else ''}">Рой</a>
+    <a href="/swarm" class="nav-link nav-tab {'active' if active == 'swarm' else ''}">Swarm</a>
     <a href="/dashboard" class="nav-link nav-tab {'active' if active == 'dashboard' else ''}">Dashboard</a>
     <a href="/providers" class="nav-link nav-tab {'active' if active == 'providers' else ''}">Providers</a>
     <a href="/setup" class="nav-link nav-tab {'active' if active == 'setup' else ''}">Setup</a>
@@ -359,34 +740,35 @@ def nav_header(active: str = "chat") -> str:
 
 def render_swarm_html() -> str:
     """Live swarm transcript, progress journal, and run controls."""
-    page = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
+    page = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Waypost — Рой</title><link rel="icon" href="__FAVICON__">
+<title>Waypost — Swarm</title><link rel="icon" href="__FAVICON__">
 <style>
 __THEME_CSS__
+__MARKDOWN_CSS__
 html,body{height:100%;overflow:hidden}
 .swarm-app{height:100vh;display:flex;flex-direction:column;background:var(--bg)}
-.swarm-toolbar{display:flex;align-items:center;gap:12px;padding:10px 24px;border-bottom:1px solid var(--border-light);background:var(--card);min-height:52px}
-.swarm-title{font-size:14px;font-weight:700;white-space:nowrap}
-.swarm-run-select{min-width:150px;max-width:300px;flex:1;border:1px solid var(--border);background:var(--card);border-radius:7px;padding:7px 10px;color:var(--text);font:inherit}
-.swarm-status{display:inline-flex;align-items:center;gap:7px;color:var(--text-secondary);font-size:12px;margin-left:auto;white-space:nowrap}
-.status-dot{width:7px;height:7px;border-radius:50%;background:var(--text-muted)}
-.status-dot.running{background:var(--green)}.status-dot.paused{background:var(--amber)}.status-dot.failed,.status-dot.interrupted,.status-dot.needs_attention,.status-dot.budget_exhausted{background:var(--red)}.status-dot.completed{background:var(--green)}
-.swarm-button{border:1px solid var(--border);background:var(--card);color:var(--text);padding:7px 11px;border-radius:7px;font:inherit;font-weight:550;cursor:pointer;white-space:nowrap}
-.swarm-button:hover{background:var(--bg-subtle)}.swarm-button:disabled{opacity:.4;cursor:default}
-.swarm-button.danger{color:var(--red)}
+.swarm-left{flex:1 1 280px}.swarm-right{margin-left:auto}
+.run-pill{flex:0 1 340px;min-width:0}
+.swarm-run-select{width:100%;min-width:0;background:transparent;border:none;outline:none;font-family:var(--font-sans);font-size:12.5px;font-weight:500;color:var(--text);cursor:pointer;text-overflow:ellipsis}
+.button-group{display:inline-flex;border-radius:var(--radius-sm);box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.button-group .btn{border-radius:0;box-shadow:none}
+.button-group .btn+.btn{margin-left:-1px}
+.button-group .btn:first-child{border-radius:var(--radius-sm) 0 0 var(--radius-sm)}
+.button-group .btn:last-child{border-radius:0 var(--radius-sm) var(--radius-sm) 0}
 .swarm-feed{flex:1;overflow:auto;padding:30px 20px 22px}.feed-inner{max-width:850px;margin:0 auto}
-.swarm-empty{text-align:center;color:var(--text-secondary);padding:16vh 20px 0}.swarm-empty h1{font-size:25px;color:var(--text);margin:14px 0 5px}.swarm-empty p{font-size:14px;line-height:1.6}
-.swarm-mark{width:60px;height:60px;margin:auto;display:flex;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--border);border-radius:18px;box-shadow:0 6px 20px rgba(0,0,0,.06)}
-.swarm-mark img{width:42px;height:42px;object-fit:contain}
+.swarm-empty{text-align:center;color:var(--text-secondary);padding:7vh 20px 0}.swarm-empty h1{font-size:25px;color:var(--text);margin:14px 0 5px}.swarm-empty p{font-size:14px;line-height:1.6}
+.swarm-mark{display:flex;justify-content:center;margin:24px 0 38px}
+.swarm-mark img{width:96px;height:96px;object-fit:contain;filter:drop-shadow(0 6px 14px rgba(0,0,0,.12))}
 .feed-item{display:flex;gap:12px;margin:0 0 18px;align-items:flex-start}.feed-item.user{justify-content:flex-end}.feed-body{max-width:85%;min-width:0}
 .feed-role{font-size:11px;color:var(--text-muted);font-weight:650;margin:0 0 4px}.feed-item.user .feed-role{text-align:right}
 .feed-text{font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}.feed-item.user .feed-text{background:var(--bg-subtle);border:1px solid var(--border-light);border-radius:14px;padding:10px 13px}
-.feed-item.monitor .feed-text{border-left:2px solid var(--terracotta);padding:3px 0 3px 12px}
+.feed-item.monitor .feed-text{border-left:2px solid var(--brand);padding:3px 0 3px 12px}
 .feed-item.result .feed-text{border-left:2px solid var(--green);padding:3px 0 3px 12px}
+.feed-text.md{white-space:normal;font-size:13.5px}
 .feed-log{border-top:1px solid var(--border-light);padding:9px 0;color:var(--text-secondary);font-size:12px;display:flex;gap:12px;align-items:baseline;min-width:0}
 .feed-log .log-time{font-family:var(--font-mono);font-size:10px;color:var(--text-muted);width:58px;flex:none}.feed-log .log-label{font-weight:650;color:var(--text);min-width:110px}.feed-log .log-detail{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
-.swarm-board{border-bottom:1px solid var(--border-light);background:var(--card);padding:0 24px}
+.swarm-board{border-bottom:1px solid var(--border-light);background:var(--bg);padding:0 24px}
 .swarm-board summary{cursor:pointer;font-size:12px;font-weight:650;color:var(--text-secondary);padding:8px 0;list-style:none}
 .swarm-board summary::-webkit-details-marker{display:none}.swarm-board summary::before{content:"▸ ";color:var(--text-muted)}.swarm-board[open] summary::before{content:"▾ "}
 .board-list{max-width:850px;margin:0 auto;max-height:30vh;overflow:auto;padding:0 0 10px}
@@ -398,29 +780,35 @@ html,body{height:100%;overflow:hidden}
 .composer-box textarea{width:100%;border:0;outline:0;resize:none;min-height:30px;max-height:145px;font:inherit;font-size:13px;line-height:1.5;color:var(--text);background:transparent}
 .composer-send{width:34px;height:34px;flex:none;border:0;border-radius:50%;background:var(--accent);color:var(--accent-fg);font-size:17px;cursor:pointer}.composer-send:disabled{opacity:.5;cursor:default}
 .composer-help{font-size:11px;color:var(--text-muted);text-align:center;margin-top:7px}.composer-error{font-size:12px;color:var(--red);max-width:850px;margin:0 auto 7px;display:none}
-@media(max-width:760px){.swarm-board{padding:0 12px}.board-kind{width:70px}.swarm-toolbar{padding:9px 12px;gap:6px;flex-wrap:wrap}.swarm-run-select{min-width:110px}.swarm-title{display:none}.swarm-status{order:2;margin-left:0}.swarm-button{padding:6px 8px}.swarm-feed{padding:18px 13px}.feed-body{max-width:94%}.swarm-composer{padding:10px 12px}}
+@media(max-width:760px){.swarm-board{padding:0 12px}.board-kind{width:70px}.swarm-right{margin-left:0}.btn{padding:5px 10px}.swarm-feed{padding:18px 13px}.feed-body{max-width:94%}.swarm-composer{padding:10px 12px}}
 </style></head><body><div class="swarm-app">
 __NAV_HEADER__
-<div class="swarm-toolbar">
-  <span class="swarm-title">Рой агентов</span>
-  <select id="run-select" class="swarm-run-select" aria-label="Задачи роя"><option value="">Новая задача</option></select>
-  <button id="new-button" class="swarm-button" title="Новая задача">Новая</button>
-  <span id="run-status" class="swarm-status"><span class="status-dot"></span><span>Готов к задаче</span></span>
-  <button id="pause-button" class="swarm-button" disabled>Пауза</button>
-  <button id="resume-button" class="swarm-button" disabled>Продолжить</button>
-  <button id="interrupt-button" class="swarm-button danger" disabled>Прервать</button>
-  <button id="clear-button" class="swarm-button" title="Остановить задачу и начать с чистого листа (Cmd+K)">Clear</button>
+<div class="page-toolbar">
+  <div class="toolbar-group swarm-left">
+    <div class="tool-pill run-pill"><select id="run-select" class="swarm-run-select" aria-label="Swarm runs"><option value="">New task</option></select></div>
+    <button id="new-button" class="btn" title="New task (Cmd+K)">New</button>
+  </div>
+  <div class="toolbar-group swarm-right">
+    <span id="run-status" class="tool-status"><span class="status-dot"></span><span>Ready for a task</span></span>
+    <div class="button-group" role="group" aria-label="Run controls">
+      <button id="pause-button" class="btn" disabled>Pause</button>
+      <button id="resume-button" class="btn" disabled>Resume</button>
+      <button id="interrupt-button" class="btn" disabled>Interrupt</button>
+    </div>
+    <button id="delete-button" class="btn danger" title="Delete this task and its files" disabled>Delete</button>
+  </div>
 </div>
-<details id="board-panel" class="swarm-board" hidden><summary>Доска роя <span id="board-count"></span></summary><div id="board-list" class="board-list"></div></details>
+<details id="board-panel" class="swarm-board" hidden><summary>Swarm board <span id="board-count"></span></summary><div id="board-list" class="board-list"></div></details>
 <main id="feed" class="swarm-feed"><div id="feed-inner" class="feed-inner">
-  <div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>Что поручить рою?</h1>
-    <p>Опишите результат. Агенты спланируют работу, покажут действия и проверят итог.<br>Вы можете уточнять задачу и управлять выполнением.</p></div>
+  <div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1>
+    <p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.<br>You can refine the task and control the run as it goes.</p></div>
 </div></main>
 <div class="swarm-composer"><div id="composer-error" class="composer-error"></div><div class="composer-inner">
-  <div class="composer-box"><textarea id="message" rows="1" placeholder="Задача для роя или уточнение…" aria-label="Сообщение рою"></textarea><button id="send-button" class="composer-send" aria-label="Отправить">↑</button></div>
-  <div class="composer-help">Enter — отправить · Shift+Enter — новая строка · Пауза и продолжение сохраняют ход работы</div>
+  <div class="composer-box"><textarea id="message" rows="1" placeholder="A task for the swarm, or a follow-up…" aria-label="Message to the swarm"></textarea><button id="send-button" class="composer-send" aria-label="Send">↑</button></div>
+  <div class="composer-help">Enter — send · Shift+Enter — new line · Pause and resume keep the work so far</div>
 </div></div></div>
 <script>
+__MARKDOWN_JS__
 const $ = id => document.getElementById(id);
 let runId = localStorage.getItem('waypost-swarm-run') || '';
 let offset = 0, busy = false, currentStatus = '', pollInFlight = false, initialized = false, newRunMode = false, finalRound = null;
@@ -429,98 +817,101 @@ function showError(message){$('composer-error').textContent=message;$('composer-
 function scrollDown(){const feed=$('feed');if(feed.scrollHeight-feed.scrollTop-feed.clientHeight<240)feed.scrollTop=feed.scrollHeight}
 function addBubble(role,text,type='agent'){
   $('empty').style.display='none';const row=document.createElement('div');row.className='feed-item '+type;
-  row.innerHTML='<div class="feed-body"><div class="feed-role">'+escapeHtml(role)+'</div><div class="feed-text">'+escapeHtml(text)+'</div></div>';
+  row.innerHTML='<div class="feed-body"><div class="feed-role">'+escapeHtml(role)+'</div>'+(type==='user'?'<div class="feed-text">'+escapeHtml(text):'<div class="feed-text md">'+renderMarkdown(text))+'</div></div>';
   $('feed-inner').appendChild(row);scrollDown();
 }
+// Events are stamped in UTC; show them on the viewer's own clock.
+const clock=t=>{const d=new Date(t||'');return isNaN(d)?'':d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})};
 function addLog(time,label,detail){
   $('empty').style.display='none';const row=document.createElement('div');row.className='feed-log';
-  row.innerHTML='<span class="log-time">'+escapeHtml((time||'').slice(11,19))+'</span><span class="log-label">'+escapeHtml(label)+'</span><span class="log-detail">'+escapeHtml(detail)+'</span>';
+  row.innerHTML='<span class="log-time">'+escapeHtml(clock(time))+'</span><span class="log-label">'+escapeHtml(label)+'</span><span class="log-detail">'+escapeHtml(detail)+'</span>';
   $('feed-inner').appendChild(row);scrollDown();
 }
-const agentOf=e=>{const s=(e.session||'').split(':');if(s[1]==='t'&&s[2])return s[2]+(s[3]&&s[3]!=='1'?' #'+s[3]:'');return s.pop()||'агент'};
-const secs=e=>e.seconds!=null?' · '+e.seconds+' с':'';
-const ladder=e=>{const p=e.router?.fallback_path||[];return p.length>1?' · перебрано: '+p.join(' → '):''};
-const BOARD_KINDS={fact:'Факт',decision:'Решение',assumption:'Допущение',dead_end:'Тупик'};
+const agentOf=e=>{const s=(e.session||'').split(':');if(s[1]==='t'&&s[2])return s[2]+(s[3]&&s[3]!=='1'?' #'+s[3]:'');return s.pop()||'agent'};
+const secs=e=>e.seconds!=null?' · '+e.seconds+' s':'';
+const ladder=e=>{const p=e.router?.fallback_path||[];return p.length>1?' · tried: '+p.join(' → '):''};
+const BOARD_KINDS={fact:'Fact',decision:'Decision',assumption:'Assumption',dead_end:'Dead end'};
 function renderBoard(board){const panel=$('board-panel');if(!board||!board.length){panel.hidden=true;return}
   panel.hidden=false;$('board-count').textContent='· '+board.length;
-  $('board-list').innerHTML=board.slice().reverse().map(b=>'<div class="board-entry"><span class="board-kind '+escapeHtml(b.kind)+'">'+escapeHtml(BOARD_KINDS[b.kind]||b.kind)+'</span><span class="board-text">'+escapeHtml(b.text)+' <span class="board-author">— '+escapeHtml(b.author||'')+', раунд '+escapeHtml(b.round||'')+'</span></span></div>').join('')}
+  $('board-list').innerHTML=board.slice().reverse().map(b=>'<div class="board-entry"><span class="board-kind '+escapeHtml(b.kind)+'">'+escapeHtml(BOARD_KINDS[b.kind]||b.kind)+'</span><span class="board-text">'+escapeHtml(b.text)+' <span class="board-author">— '+escapeHtml(b.author||'')+', round '+escapeHtml(b.round||'')+'</span></span></div>').join('')}
 function eventView(e){
   const kind=e.event||'';const task=e.task||e.role||'';
-  if(kind==='user_task')return addBubble('Вы',e.text,'user');
-  if(kind==='user_message_queued')return addBubble('Вы · уточнение',e.text,'user');
-  if(kind==='plan')return addBubble('План роя', (e.plan?.tasks||[]).map((t,i)=>(i+1)+'. '+t.role+' — '+t.instruction).join('\n'), 'monitor');
-  if(kind==='progress_assessment')return addBubble('Агент прогресса · '+e.action,e.reason+(e.guidance?'\n'+e.guidance:''),'monitor');
-  if(kind==='task_done')return addLog(e.time,'Завершил: '+task,e.role||'');
+  if(kind==='user_task')return addBubble('You',e.text,'user');
+  if(kind==='user_message_queued')return addBubble('You · follow-up',e.text,'user');
+  if(kind==='plan')return addBubble('Swarm plan', (e.plan?.tasks||[]).map((t,i)=>(i+1)+'. '+t.role+' — '+t.instruction).join('\n'), 'monitor');
+  if(kind==='progress_assessment')return addBubble('Progress agent · '+e.action,e.reason+(e.guidance?'\n'+e.guidance:''),'monitor');
+  if(kind==='task_done')return addLog(e.time,'Finished: '+task,e.role||'');
   if(kind==='tool_started')return addLog(e.time,task+' · '+e.tool, e.arguments?.path||e.arguments?.code?.slice(0,100)||'');
-  if(kind==='tool_finished')return addLog(e.time,task+' · результат',e.observation||'');
-  if(kind==='llm_request')return addLog(e.time,'Запрос · '+agentOf(e),'ждём ответ модели…');
-  if(kind==='llm_response')return addLog(e.time,'Ответ · '+agentOf(e),(e.router?.provider||'')+' / '+(e.router?.model||'')+secs(e)+ladder(e));
-  if(kind==='llm_error')return addLog(e.time,'Ошибка · '+agentOf(e),(e.status?e.status+' · ':'')+(e.error||'')+secs(e)+ladder(e));
-  if(kind==='invalid_output')return addLog(e.time,'Исправление ответа',e.error||'Неверный формат');
-  if(kind==='task_posted')return addLog(e.time,'Доска · нужна '+e.task,(e.goal||'')+(e.depends_on?.length?' · после: '+e.depends_on.join(', '):''));
-  if(kind==='task_claimed')return addLog(e.time,'Взял · '+e.task,(e.work_kind||'')+(e.attempt>1?' · попытка '+e.attempt:''));
-  if(kind==='mark_done')return addLog(e.time,'Сделано · '+e.task,(e.verified?'✓ проверено'+(e.work_kind==='build'?' запуском':''):'')+(e.files?.length?' · '+e.files.join(', '):''));
-  if(kind==='task_split')return addLog(e.time,'Разложил · '+e.task,'подзадачи: '+(e.children||[]).join(', '));
-  if(kind==='task_dead_end')return addLog(e.time,'Тупик · '+e.task,e.reason||'');
-  if(kind==='verified')return addLog(e.time,'Проверено · '+e.task,'независимый агент подтвердил ('+(e.work_kind||'')+')');
-  if(kind==='verify_failed')return addBubble('Проверка не пройдена · '+e.task,(e.problems||[]).map(p=>'- '+p).join('\n'),'monitor');
-  if(kind==='verdict_without_evidence')return addLog(e.time,'Вердикт без доказательств · '+e.task,'отброшен — проверка заново');
-  if(kind==='answer_cut_off')return addLog(e.time,'Ответ оборван · '+e.task,'назад: нужен полный ответ');
-  if(kind==='answer_not_readable')return addLog(e.time,'Ответ в JSON · '+e.task,'назад: нужен читаемый текст');
-  if(kind==='verify_unavailable')return addLog(e.time,'Проверка недоступна · '+e.task,e.error||'');
-  if(kind==='dead_end_suspected')return addLog(e.time,'Подозрение на тупик · '+e.task,(e.reason||'')+' — проверит другой агент');
-  if(kind==='task_reused')return addLog(e.time,'Уже сделано · '+e.task,'взят результат '+e.twin);
-  if(kind==='task_unverified')return addLog(e.time,'Не проверено · '+e.task,'код не запускали — назад на доску');
-  if(kind==='task_retry')return addLog(e.time,'Повтор · '+e.task,e.why||'');
-  if(kind==='task_ready_to_integrate')return addLog(e.time,'Собрать · '+e.task,'все подзадачи готовы');
-  if(kind==='quorum')return addBubble('Кворум · '+e.task,'Спор: '+(e.between||[]).join(' vs ')+'\nГолоса: '+(e.votes||[]).join(', ')+'\nПрав: '+e.winner,'monitor');
-  if(kind==='swarm_done')return addLog(e.time,'Рой',e.goal_status==='dead_end'?'цель не выполнена':'цель сделана'+(e.verified?' и проверена запуском':''));
-  if(kind==='coordinator_plan')return addBubble('Совет · план (раунд '+e.round+')','Команда: '+(e.team||[]).join(', ')+(e.council?' · решают '+e.council+' модели':'')+'\n'+(e.plan||[]).map((x,i)=>(i+1)+'. '+x).join('\n')+(e.facts?.length?'\nФакты: '+e.facts.join('; '):''),'monitor');
-  if(kind==='coordinator_step'){const ACT={post:'вывесить запросы',deliberate:'спор',review:'проверка',finish:'сдать',replan:'новый план'};
-    return addBubble('Совет · '+(ACT[e.action]||e.action)+(e.width>1?' · '+e.width+' голоса':''),(e.progress?'✓ есть продвижение':'✗ нет продвижения')+(e.looping?' · петля':'')+(e.done?' · готово':'')+'\n'+(e.reasoning||'')+(e.question?'\nВопрос: '+e.question:'')+(e.requests?.length?'\nЗапросы: '+e.requests.join(', '):''),'monitor')}
-  if(kind==='request_posted')return addLog(e.time,'Доска · запрос '+e.request,e.need||'');
-  if(kind==='volunteers')return addLog(e.time,'Отклики · '+e.request,(e.offers||[]).length?e.offers.map(o=>o.role+(o.family?' ['+o.family+']':'')+': '+o.approach).join(' | ')+(e.why?' → '+e.why:''):'никто не взялся');
-  if(kind==='council'){const SUBJ={'coordinator-plan':'план','coordinator':'следующий шаг',deliberate:'развилка'};
-    return addLog(e.time,'Совет · '+(SUBJ[e.subject]||e.subject),(e.families||[]).filter(Boolean).join(', ')+' → №'+((e.chosen||0)+1)+' · '+({consensus:'согласие','agreed independently':'согласились независимо','only one family answered':'жива одна модель'}[e.why]||e.why||''))}
-  if(kind==='council_vote')return addLog(e.time,'Совет · голосование '+e.round,'поддержка: '+(e.support||[]).map(n=>'№'+(n+1)).join(', ')+(e.persuaded?.length?' · переубедило: '+e.persuaded.join('; '):''));
-  if(kind==='request_done')return addLog(e.time,(e.status==='failed'?'Застрял · ':'Готово · ')+e.request,(e.by||'')+(e.files?.length?' · файлы: '+e.files.join(', '):''));
-  if(kind==='worker_stuck')return addLog(e.time,'Застрял · '+(e.task||''),'6 шагов без нового — возвращаю ведущему');
-  if(kind==='deliberation')return e.positions?addBubble('Спор · раунд 1',e.positions.map((p,i)=>'№'+(i+1)+' ['+(p.family||'модель')+'] '+p.stance+' — '+p.argument).join('\n'),'monitor'):addLog(e.time,'Спор · раунд '+e.round,'поддержка: '+(e.support||[]).map(n=>'№'+(n+1)).join(', ')+(e.persuaded?.length?' · переубедило: '+e.persuaded.join('; '):''));
-  if(kind==='ruling')return addBubble('Решение спора · '+(e.why==='consensus'?'согласие':'по доводу'),(e.question?e.question+'\n→ ':'')+e.stance+'\nДовод: '+e.argument+(e.why&&e.why!=='consensus'?'\nПочему: '+e.why:''),'result');
-  if(kind==='coordinator_finish')return addLog(e.time,'Ведущий','работа сдана и прошла проверку');
-  if(kind==='collective')return addLog(e.time,'Коллектив · '+(e.role||''),(e.size||0)+' из '+(e.width||e.size||0)+(e.families?.length?': '+e.families.filter(Boolean).join(', '):'')+(e.reason?' · сузился: '+e.reason:''));
+  if(kind==='tool_finished')return addLog(e.time,task+' · result',e.observation||'');
+  if(kind==='llm_request')return addLog(e.time,'Request · '+agentOf(e),'waiting for the model…');
+  if(kind==='llm_response')return addLog(e.time,'Response · '+agentOf(e),(e.router?.provider||'')+' / '+(e.router?.model||'')+secs(e)+ladder(e));
+  if(kind==='llm_error')return addLog(e.time,'Error · '+agentOf(e),(e.status?e.status+' · ':'')+(e.error||'')+secs(e)+ladder(e));
+  if(kind==='invalid_output')return addLog(e.time,'Fixing the response',e.error||'Invalid format');
+  if(kind==='task_posted')return addLog(e.time,'Board · needed '+e.task,(e.goal||'')+(e.depends_on?.length?' · after: '+e.depends_on.join(', '):''));
+  if(kind==='task_claimed')return addLog(e.time,'Claimed · '+e.task,(e.work_kind||'')+(e.attempt>1?' · attempt '+e.attempt:''));
+  if(kind==='mark_done')return addLog(e.time,'Done · '+e.task,(e.verified?'✓ verified'+(e.work_kind==='build'?' by running':''):'')+(e.files?.length?' · '+e.files.join(', '):''));
+  if(kind==='task_split')return addLog(e.time,'Split · '+e.task,'subtasks: '+(e.children||[]).join(', '));
+  if(kind==='task_dead_end')return addLog(e.time,'Dead end · '+e.task,e.reason||'');
+  if(kind==='verified')return addLog(e.time,'Verified · '+e.task,'confirmed by an independent agent ('+(e.work_kind||'')+')');
+  if(kind==='verify_failed')return addBubble('Verification failed · '+e.task,(e.problems||[]).map(p=>'- '+p).join('\n'),'monitor');
+  if(kind==='verdict_without_evidence')return addLog(e.time,'Verdict without evidence · '+e.task,'discarded — re-verifying');
+  if(kind==='answer_cut_off')return addLog(e.time,'Answer cut off · '+e.task,'sent back: a complete answer is needed');
+  if(kind==='answer_not_readable')return addLog(e.time,'Answer in JSON · '+e.task,'sent back: readable text is needed');
+  if(kind==='verify_unavailable')return addLog(e.time,'Verification unavailable · '+e.task,e.error||'');
+  if(kind==='dead_end_suspected')return addLog(e.time,'Suspected dead end · '+e.task,(e.reason||'')+' — another agent will check');
+  if(kind==='task_reused')return addLog(e.time,'Already done · '+e.task,'reused result of '+e.twin);
+  if(kind==='task_unverified')return addLog(e.time,'Not verified · '+e.task,'the code was never run — back to the board');
+  if(kind==='task_retry')return addLog(e.time,'Retry · '+e.task,e.why||'');
+  if(kind==='task_ready_to_integrate')return addLog(e.time,'Integrate · '+e.task,'all subtasks are ready');
+  if(kind==='quorum')return addBubble('Quorum · '+e.task,'Dispute: '+(e.between||[]).join(' vs ')+'\nVotes: '+(e.votes||[]).join(', ')+'\nWinner: '+e.winner,'monitor');
+  if(kind==='swarm_result'){finalRound=e.round;return addBubble('Swarm result',e.text,'result')}
+  if(kind==='swarm_done')return addLog(e.time,'Swarm',e.goal_status==='dead_end'?'goal not achieved':'goal achieved'+(e.verified?' and verified by running':''));
+  if(kind==='coordinator_plan')return addBubble('Council · plan (round '+e.round+')','Team: '+(e.team||[]).join(', ')+(e.council?' · decided by '+e.council+' models':'')+'\n'+(e.plan||[]).map((x,i)=>(i+1)+'. '+x).join('\n')+(e.facts?.length?'\nFacts: '+e.facts.join('; '):''),'monitor');
+  if(kind==='coordinator_step'){const ACT={post:'post requests',deliberate:'debate',review:'review',finish:'deliver',replan:'replan'};
+    return addBubble('Council · '+(ACT[e.action]||e.action)+(e.width>1?' · '+e.width+' votes':''),(e.progress?'✓ progress made':'✗ no progress')+(e.looping?' · looping':'')+(e.done?' · done':'')+'\n'+(e.reasoning||'')+(e.question?'\nQuestion: '+e.question:'')+(e.requests?.length?'\nRequests: '+e.requests.join(', '):''),'monitor')}
+  if(kind==='request_posted')return addLog(e.time,'Board · request '+e.request,e.need||'');
+  if(kind==='volunteers')return addLog(e.time,'Volunteers · '+e.request,(e.offers||[]).length?e.offers.map(o=>o.role+(o.family?' ['+o.family+']':'')+': '+o.approach).join(' | ')+(e.why?' → '+e.why:''):'no one volunteered');
+  if(kind==='council'){const SUBJ={'coordinator-plan':'plan','coordinator':'next step',deliberate:'fork'};
+    return addLog(e.time,'Council · '+(SUBJ[e.subject]||e.subject),(e.families||[]).filter(Boolean).join(', ')+' → №'+((e.chosen||0)+1)+' · '+({consensus:'consensus','agreed independently':'agreed independently','only one family answered':'only one model alive'}[e.why]||e.why||''))}
+  if(kind==='council_vote')return addLog(e.time,'Council · vote '+e.round,'support: '+(e.support||[]).map(n=>'№'+(n+1)).join(', ')+(e.persuaded?.length?' · persuaded by: '+e.persuaded.join('; '):''));
+  if(kind==='request_done')return addLog(e.time,(e.status==='failed'?'Stuck · ':'Done · ')+e.request,(e.by||'')+(e.files?.length?' · files: '+e.files.join(', '):''));
+  if(kind==='worker_stuck')return addLog(e.time,'Stuck · '+(e.task||''),'6 steps with nothing new — handing back to the lead');
+  if(kind==='deliberation')return e.positions?addBubble('Debate · round 1',e.positions.map((p,i)=>'№'+(i+1)+' ['+(p.family||'model')+'] '+p.stance+' — '+p.argument).join('\n'),'monitor'):addLog(e.time,'Debate · round '+e.round,'support: '+(e.support||[]).map(n=>'№'+(n+1)).join(', ')+(e.persuaded?.length?' · persuaded by: '+e.persuaded.join('; '):''));
+  if(kind==='ruling')return addBubble('Debate ruling · '+(e.why==='consensus'?'consensus':'by argument'),(e.question?e.question+'\n→ ':'')+e.stance+'\nArgument: '+e.argument+(e.why&&e.why!=='consensus'?'\nWhy: '+e.why:''),'result');
+  if(kind==='coordinator_finish')return addLog(e.time,'Lead','work delivered and passed verification');
+  if(kind==='collective')return addLog(e.time,'Collective · '+(e.role||''),(e.size||0)+' of '+(e.width||e.size||0)+(e.families?.length?': '+e.families.filter(Boolean).join(', '):'')+(e.reason?' · narrowed: '+e.reason:''));
   if(kind==='collective_narrowed')return;
-  if(kind==='review_panel')return addBubble('Комиссия проверки · '+(e.passed?'прошло':'не прошло'),(e.votes||[]).map(v=>(v.passed?'✓ ':'✗ ')+(v.family||'модель')+(v.findings?.length?': '+v.findings.join('; '):'')).join('\n')+(e.confirmed?.length?'\nПодтверждено ≥2: '+e.confirmed.join('; '):''),'monitor');
-  if(kind==='proposals_judged')return addBubble('Судья · '+(e.subject==='plan'?'план':'итог'),'Варианты от: '+(e.families||[]).map(f=>f||'модель').join(', ')+'\n'+(e.merged?'Решение: объединить сильные стороны':'Выбран вариант №'+((e.chosen||0)+1))+(e.judge_family?' · судья: '+e.judge_family:'')+(e.critiques||[]).map(c=>'\n№'+(c.proposal+1)+': + '+(c.strengths||[]).join('; ')+(c.flaws?.length?' / − '+c.flaws.join('; '):'')).join(''),'monitor');
-  if(kind==='judge_failed')return addLog(e.time,'Судья недоступен',(e.error||'')+' · взят первый вариант');
-  if(kind==='debate')return e.contradictions?.length?addBubble('Спор · раунд '+e.round,'Противоречия:\n'+e.contradictions.map(c=>'- '+c).join('\n'),'monitor'):addLog(e.time,'Спор · раунд '+e.round,'противоречий нет');
-  if(kind==='debate_speaker_failed')return addLog(e.time,'Спор · пропущен',e.task+' · '+(e.error||''));
-  if(kind==='board_post')return addLog(e.time,'Доска · '+(BOARD_KINDS[e.entry_kind]||e.entry_kind),e.text+' — '+(e.author||''));
-  if(kind==='lesson_saved')return addLog(e.time,'Память',(e.passed?'урок успеха':'урок неудачи')+' сохранён'+(e.dead_ends?' · тупиков: '+e.dead_ends:''));
-  if(kind==='autonomous_finish')return addLog(e.time,e.delivered===false?'Завершено без результата':'Завершено автономно',e.reason||'');
-  if(kind==='model_call_failed')return addLog(e.time,'Повтор · '+(e.role||''),'попытка '+e.failure+' · '+(e.error||''));
-  if(kind==='router_unreachable')return addLog(e.time,'Роутер недоступен',(e.role||'')+' · ждём '+e.next_try_s+' с (прошло '+e.waited+' с)');
-  if(kind==='waiting_for_models')return addLog(e.time,'Нет живых моделей','пауза '+e.seconds+' с, затем тот же шаг снова · '+(e.reason||''));
-  if(kind==='run_stopped')return addLog(e.time,'Статус',(e.status||'')+(e.error?' · '+e.error:''));
-  if(kind==='paused'||kind==='resumed'||kind==='replan'||kind==='interrupt_requested'||kind==='pause_requested'||kind==='resume_requested')return addLog(e.time,'Управление',kind+(e.reason?' · '+e.reason:''));
+  if(kind==='review_panel')return addBubble('Review panel · '+(e.passed?'passed':'failed'),(e.votes||[]).map(v=>(v.passed?'✓ ':'✗ ')+(v.family||'model')+(v.findings?.length?': '+v.findings.join('; '):'')).join('\n')+(e.confirmed?.length?'\nConfirmed by ≥2: '+e.confirmed.join('; '):''),'monitor');
+  if(kind==='proposals_judged')return addBubble('Judge · '+(e.subject==='plan'?'plan':'result'),'Proposals from: '+(e.families||[]).map(f=>f||'model').join(', ')+'\n'+(e.merged?'Decision: merge the strengths':'Chose proposal #'+((e.chosen||0)+1))+(e.judge_family?' · judge: '+e.judge_family:'')+(e.critiques||[]).map(c=>'\n#'+(c.proposal+1)+': + '+(c.strengths||[]).join('; ')+(c.flaws?.length?' / − '+c.flaws.join('; '):'')).join(''),'monitor');
+  if(kind==='judge_failed')return addLog(e.time,'Judge unavailable',(e.error||'')+' · took the first proposal');
+  if(kind==='debate')return e.contradictions?.length?addBubble('Debate · round '+e.round,'Contradictions:\n'+e.contradictions.map(c=>'- '+c).join('\n'),'monitor'):addLog(e.time,'Debate · round '+e.round,'no contradictions');
+  if(kind==='debate_speaker_failed')return addLog(e.time,'Debate · skipped',e.task+' · '+(e.error||''));
+  if(kind==='board_post')return addLog(e.time,'Board · '+(BOARD_KINDS[e.entry_kind]||e.entry_kind),e.text+' — '+(e.author||''));
+  if(kind==='lesson_saved')return addLog(e.time,'Memory',(e.passed?'success lesson':'failure lesson')+' saved'+(e.dead_ends?' · dead ends: '+e.dead_ends:''));
+  if(kind==='autonomous_finish')return addLog(e.time,e.delivered===false?'Finished without a result':'Finished autonomously',e.reason||'');
+  if(kind==='model_call_failed')return addLog(e.time,'Retry · '+(e.role||''),'attempt '+e.failure+' · '+(e.error||''));
+  if(kind==='router_unreachable')return addLog(e.time,'Router unreachable',(e.role||'')+' · retrying in '+e.next_try_s+' s ('+e.waited+' s elapsed)');
+  if(kind==='waiting_for_models')return addLog(e.time,'No live models','pausing '+e.seconds+' s, then retrying the same step · '+(e.reason||''));
+  if(kind==='run_stopped')return addLog(e.time,'Status',(e.status||'')+(e.error?' · '+e.error:''));
+  if(kind==='paused'||kind==='resumed'||kind==='replan'||kind==='interrupt_requested'||kind==='pause_requested'||kind==='resume_requested')return addLog(e.time,'Control',kind+(e.reason?' · '+e.reason:''));
 }
-async function api(path,options={}){const response=await fetch(path,options);let data=await response.json();if(!response.ok)throw new Error(data.detail||'Ошибка запроса');return data}
-function setStatus(s){currentStatus=s.status;const labels={starting:'Запуск',running:'Работает',paused:'Пауза',interrupted:'Прерван',completed:'Завершён',failed:'Ошибка',needs_attention:'Нужно уточнение',budget_exhausted:'Лимит достигнут'};
-  const c=s.collective;const coll=(s.tasks_total?' · задач '+s.tasks_done+'/'+s.tasks_total:'')+(c?' · коллектив '+c.size+'/'+c.width:'');
-  const collTitle=c?('Последний коллектив: '+c.role+' — '+(c.families||[]).filter(Boolean).join(', ')+(c.reason?'\nСузился: '+c.reason:'')):'';
-  $('run-status').innerHTML='<span class="status-dot '+escapeHtml(s.status)+'"></span><span title="'+escapeHtml(collTitle)+'">'+escapeHtml(labels[s.status]||s.status)+' · '+escapeHtml(s.phase||'')+' · вызовов '+escapeHtml(s.calls||0)+escapeHtml(coll)+'</span>';
+async function api(path,options={}){const response=await fetch(path,options);let data=await response.json();if(!response.ok)throw new Error(data.detail||'Request failed');return data}
+function setStatus(s){currentStatus=s.status;const labels={starting:'Starting',running:'Running',paused:'Paused',interrupted:'Interrupted',completed:'Completed',failed:'Failed',needs_attention:'Needs input',budget_exhausted:'Budget exhausted'};
+  const c=s.collective;const coll=(s.tasks_total?' · tasks '+s.tasks_done+'/'+s.tasks_total:'')+(c?' · collective '+c.size+'/'+c.width:'');
+  const collTitle=c?('Last collective: '+c.role+' — '+(c.families||[]).filter(Boolean).join(', ')+(c.reason?'\nNarrowed: '+c.reason:'')):'';
+  $('run-status').innerHTML='<span class="status-dot '+escapeHtml(s.status)+'"></span><span title="'+escapeHtml(collTitle)+'">'+escapeHtml(labels[s.status]||s.status)+' · '+escapeHtml(s.phase||'')+' · calls '+escapeHtml(s.calls||0)+escapeHtml(coll)+'</span>';
   renderBoard(s.board);
-  $('pause-button').disabled=!s.running||s.paused;$('resume-button').disabled=!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;
-  if(s.status==='completed'&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Итог роя',s.draft,'result')}
+  $('pause-button').disabled=!s.running||s.paused;$('resume-button').disabled=!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;$('delete-button').disabled=false;
+  if(s.status==='completed'&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Swarm result',s.draft,'result')}
   if(['failed','needs_attention','budget_exhausted'].includes(s.status)&&s.error)showError(s.error);
   else if(s.status!=='starting')showError('');
 }
 async function refreshRuns(){const data=await api('/v1/swarm/runs');const select=$('run-select');const old=runId;
-  select.innerHTML='<option value="">Новая задача</option>'+data.runs.map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml((r.task||'').slice(0,65))+'</option>').join('');
+  select.innerHTML='<option value="">New task</option>'+data.runs.map(r=>'<option value="'+escapeHtml(r.id)+'">'+escapeHtml((r.task||'').slice(0,65))+'</option>').join('');
   if(!initialized&&!runId&&!newRunMode&&data.runs.length)runId=data.runs[0].id;
   initialized=true;select.value=runId||'';if(runId!==old)resetFeed();
 }
-function resetFeed(){offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>Что поручить рою?</h1><p>Опишите результат. Агенты спланируют работу, покажут действия и проверят итог.</p></div>';showError('');renderBoard([])}
+function resetFeed(){offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.</p></div>';showError('');renderBoard([])}
 async function poll(){if(pollInFlight||!runId)return;pollInFlight=true;try{
   const [status,events]=await Promise.all([api('/v1/swarm/runs/'+runId),api('/v1/swarm/runs/'+runId+'/events?offset='+offset)]);
   for(const e of events.events)eventView(e);offset=events.next_offset;setStatus(status);
@@ -533,12 +924,15 @@ async function send(){const text=$('message').value.trim();if(!text||busy)return
 async function control(action){if(!runId)return;try{await api('/v1/swarm/runs/'+runId+'/'+action,{method:'POST'});await poll()}catch(err){showError(err.message)}}
 $('send-button').onclick=send;$('message').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
 $('pause-button').onclick=()=>control('pause');$('resume-button').onclick=()=>control('resume');$('interrupt-button').onclick=()=>control('interrupt');
-function startNew(){runId='';newRunMode=true;localStorage.removeItem('waypost-swarm-run');$('run-select').value='';resetFeed();$('run-status').innerHTML='<span class="status-dot"></span><span>Готов к задаче</span>';currentStatus='';for(const id of ['pause-button','resume-button','interrupt-button'])$(id).disabled=true;$('message').focus()}
+function startNew(){runId='';newRunMode=true;localStorage.removeItem('waypost-swarm-run');$('run-select').value='';resetFeed();$('run-status').innerHTML='<span class="status-dot"></span><span>Ready for a task</span>';currentStatus='';for(const id of ['pause-button','resume-button','interrupt-button','delete-button'])$(id).disabled=true;$('message').focus()}
 $('new-button').onclick=startNew;
 // Clear, like the chat's: the running task is stopped, the screen starts
 // over. The run itself stays in the list with its artifacts.
 async function clearRun(){if(runId&&currentStatus==='running'){try{await api('/v1/swarm/runs/'+runId+'/interrupt',{method:'POST'})}catch(err){}}$('message').value='';showError('');startNew()}
-$('clear-button').onclick=clearRun;
+async function deleteRun(){if(!runId)return;const title=$('run-select').selectedOptions[0]?.text||'this task';
+  if(!confirm('Delete "'+title+'"? The task, its history and its files will be removed.'))return;
+  try{await api('/v1/swarm/runs/'+runId,{method:'DELETE'});startNew();await refreshRuns()}catch(err){showError(err.message)}}
+$('delete-button').onclick=deleteRun;
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();clearRun()}});
 $('run-select').onchange=e=>{runId=e.target.value;newRunMode=!runId;if(runId)localStorage.setItem('waypost-swarm-run',runId);else localStorage.removeItem('waypost-swarm-run');resetFeed();poll()};
 refreshRuns().then(poll).catch(err=>showError(err.message));setInterval(poll,1500);setInterval(()=>refreshRuns().catch(()=>{}),12000);
@@ -546,7 +940,9 @@ refreshRuns().then(poll).catch(err=>showError(err.message));setInterval(poll,150
     return (page.replace("__THEME_CSS__", theme_css())
             .replace("__NAV_HEADER__", nav_header("swarm"))
             .replace("__FAVICON__", FAVICON)
-            .replace("__GLYPH_URI__", _GLYPH_URI))
+            .replace("__GLYPH_URI__", _GLYPH_URI)
+            .replace("__MARKDOWN_CSS__", MARKDOWN_CSS)
+            .replace("__MARKDOWN_JS__", MARKDOWN_JS))
 
 
 def render_dashboard_html(data: dict[str, Any]) -> str:
@@ -566,22 +962,21 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
 
     coverage_alert = ""
     if coverage < 0.70:
-        coverage_alert = f'<span class="badge badge-warn" style="margin-left:12px">outcome coverage low: {coverage * 100:.0f}%</span>'
+        coverage_alert = f'<span class="badge badge-warn">outcome coverage low: {coverage * 100:.0f}%</span>'
 
-    status_bar = f"""
-    <div class="card" style="display:flex;justify-content:space-between;align-items:center;padding:12px 18px;margin-bottom:16px;">
-      <div style="display:flex;align-items:center;gap:16px;">
-        <span style="font-weight:600">Requests: <span class="mono">{total_reqs}</span></span>
-        <span style="color:var(--text-secondary)">·</span>
-        <span style="font-weight:600">Escalation Rate: <span class="mono">{esc_rate:.1f}%</span></span>
-        {coverage_alert}
-      </div>
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span class="live-dot" title="Live Auto-Polling Active (4s)"></span>
-        <span class="badge {'badge-pass' if 'operational' in urgent_warning.lower() else 'badge-warn'}">{urgent_warning}</span>
-      </div>
-    </div>
-    """
+    operational = "operational" in urgent_warning.lower()
+    toolbar = f"""
+<div class="page-toolbar" id="dashboard-toolbar">
+  <div class="toolbar-group">
+    <span class="tool-pill">Requests <b>{total_reqs:,}</b></span>
+    <span class="tool-pill">Escalation rate <b>{esc_rate:.1f}%</b></span>
+    {coverage_alert}
+  </div>
+  <div class="toolbar-group">
+    <span class="tool-status"><span class="status-dot{'' if operational else ' warn'}"></span>{html.escape(urgent_warning)}</span>
+    <span class="tool-note">Live · updates every 4 s</span>
+  </div>
+</div>"""
 
     # Block 2: Funnel
     funnel = summary.get("funnel", {})
@@ -808,8 +1203,8 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
 </head>
 <body>
 {nav_header('dashboard')}
+{toolbar}
 <div class="page-container" id="dashboard-container">
-  {status_bar}
   {funnel_block}
   {lat_esc_block}
   {models_block}
@@ -847,6 +1242,9 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
         }});
         currentContainer.innerHTML = newContainer.innerHTML;
       }}
+      const newBar = doc.getElementById('dashboard-toolbar');
+      const bar = document.getElementById('dashboard-toolbar');
+      if (newBar && bar) bar.innerHTML = newBar.innerHTML;
     }} catch (e) {{
       // Ignore background fetch errors
     }} finally {{
@@ -927,6 +1325,22 @@ def render_setup_html(data: dict[str, Any]) -> str:
         "verdict", "Single best model sufficient; ensemble deferred."
     )
 
+    subs_on = sum(1 for s in subsystems if s.get("status") == "on")
+    keys_ok = sum(1 for k in keys_health if k.get("key_badge", "badge-pass") == "badge-pass")
+    all_ok = subs_on == len(subsystems) and keys_ok == len(keys_health)
+    toolbar = f"""
+<div class="page-toolbar" id="setup-toolbar">
+  <div class="toolbar-group">
+    <span class="tool-pill">Subsystems on <b>{subs_on} / {len(subsystems)}</b></span>
+    <span class="tool-pill">Local engines <b>{len(engines)}</b></span>
+    <span class="tool-pill">Healthy keys <b>{keys_ok} / {len(keys_health)}</b></span>
+  </div>
+  <div class="toolbar-group">
+    <span class="tool-status"><span class="status-dot{'' if all_ok else ' warn'}"></span>{'Everything configured' if all_ok else 'Needs attention'}</span>
+    <span class="tool-note">Live · updates every 5 s</span>
+  </div>
+</div>"""
+
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>Waypost — Setup</title>
@@ -935,6 +1349,7 @@ def render_setup_html(data: dict[str, Any]) -> str:
 </head>
 <body>
 {nav_header('setup')}
+{toolbar}
 <div class="page-container" id="setup-container">
 
   <!-- Section 1: Subsystems -->
@@ -1028,6 +1443,9 @@ def render_setup_html(data: dict[str, Any]) -> str:
       if (newContainer && currentContainer) {{
         currentContainer.innerHTML = newContainer.innerHTML;
       }}
+      const newBar = doc.getElementById('setup-toolbar');
+      const bar = document.getElementById('setup-toolbar');
+      if (newBar && bar) bar.innerHTML = newBar.innerHTML;
     }} catch (e) {{
       // Ignore background fetch errors
     }} finally {{
@@ -1057,11 +1475,6 @@ def render_providers_html(data: dict[str, Any]) -> str:
         has_key = p.get("has_key", False)
         masked = html.escape(p.get("masked_key", ""))
 
-        dot_style = (
-            "background:var(--green);box-shadow:0 0 0 2px rgba(42,122,76,0.15);"
-            if has_key
-            else "background:var(--border);"
-        )
         remove_style = "" if has_key else "display:none;"
 
         link_html = (
@@ -1074,15 +1487,15 @@ def render_providers_html(data: dict[str, Any]) -> str:
             f"""
       <div class="prov-row" id="row-{p_id}" style="display:flex;align-items:center;justify-content:space-between;padding:12px 24px;border-bottom:1px solid var(--border-light);gap:20px;">
         <div style="display:flex;align-items:center;gap:10px;width:190px;min-width:190px;flex-shrink:0;">
-          <span class="status-dot" id="dot-{p_id}" style="width:7px;height:7px;border-radius:50%;{dot_style}flex-shrink:0;"></span>
+          <span class="status-dot{'' if has_key else ' idle'}" id="dot-{p_id}"></span>
           <span style="font-size:14px;font-weight:600;color:var(--text);white-space:nowrap;">{name}</span>
           {link_html}
         </div>
 
         <div style="display:flex;align-items:center;gap:10px;flex:1;">
-          <input type="password" id="input-{p_id}" class="mono" style="padding:8px 14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);color:var(--text);font-size:12.5px;width:100%;outline:none;transition:border-color 0.15s ease;" placeholder="{masked or 'Paste ' + env_var + '...'}" autocomplete="off" onkeydown="if(event.key==='Enter') saveKey('{p_id}', '{env_var}')" />
-          <button type="button" class="btn-save" style="padding:8px 18px;background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:all 0.15s ease;" onclick="saveKey('{p_id}', '{env_var}')">Save</button>
-          <button type="button" class="btn-remove" id="remove-{p_id}" style="padding:8px 14px;background:var(--card);color:var(--text-muted);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:all 0.15s ease;{remove_style}" onclick="removeKey('{p_id}', '{env_var}', '{name}')">Remove</button>
+          <input type="password" id="input-{p_id}" class="field mono" placeholder="{masked or 'Paste ' + env_var + '...'}" autocomplete="off" onkeydown="if(event.key==='Enter') saveKey('{p_id}', '{env_var}')" />
+          <button type="button" class="btn" onclick="saveKey('{p_id}', '{env_var}')">Save</button>
+          <button type="button" class="btn subtle" id="remove-{p_id}" style="{remove_style}" onclick="removeKey('{p_id}', '{env_var}', '{name}')">Remove</button>
         </div>
       </div>
 """
@@ -1100,29 +1513,25 @@ def render_providers_html(data: dict[str, Any]) -> str:
   border-bottom: none !important;
 }}
 .provider-link-arrow:hover {{
-  color: var(--terracotta) !important;
+  color: var(--brand) !important;
   transform: translate(1px, -1px);
-}}
-.btn-save:hover {{
-  background: var(--bg-subtle) !important;
-  border-color: var(--text-muted) !important;
-}}
-input:focus {{
-  border-color: var(--accent) !important;
-  box-shadow: 0 0 0 2px rgba(217, 119, 87, 0.15) !important;
 }}
 </style>
 </head>
 <body>
 {nav_header('providers')}
+<div class="page-toolbar">
+  <div class="toolbar-group">
+    <span class="tool-pill"><span class="status-dot{'' if configured_keys else ' idle'}"></span>Connected <b>{configured_keys} / {total_provs}</b></span>
+  </div>
+  <div class="toolbar-group">
+    <span class="tool-note">Keys are stored in .env and the macOS Keychain</span>
+  </div>
+</div>
 <div class="page-container" id="providers-container">
 
-  <div class="card" style="padding:0;border-radius:var(--radius-md);overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,0.03);">
-    <div style="padding:14px 24px;border-bottom:1px solid var(--border-light);display:flex;align-items:center;justify-content:space-between;background:var(--bg-subtle);">
-      <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-secondary);">Providers & API Keys</span>
-      <span style="font-size:12px;color:var(--text-muted);font-family:var(--font-mono);font-weight:600;">{configured_keys} / {total_provs} active</span>
-    </div>
-
+  <div class="card" style="padding:0;overflow:hidden;">
+    <div class="section-title" style="padding:16px 24px 0;margin-bottom:4px;">Providers & API Keys</div>
     <div>
       {rows_html}
     </div>
@@ -1166,10 +1575,7 @@ async function saveKey(pId, envVar) {{
       inp.value = '';
       if (d.masked_key) inp.placeholder = d.masked_key;
       const dotEl = document.getElementById('dot-' + pId);
-      if (dotEl) {{
-        dotEl.style.background = 'var(--green)';
-        dotEl.style.boxShadow = '0 0 0 2px rgba(42,122,76,0.15)';
-      }}
+      if (dotEl) dotEl.classList.remove('idle');
       const rmEl = document.getElementById('remove-' + pId);
       if (rmEl) rmEl.style.display = '';
     }} else {{
@@ -1198,10 +1604,7 @@ async function removeKey(pId, envVar, name) {{
       const inp = document.getElementById('input-' + pId);
       if (inp) {{ inp.value = ''; inp.placeholder = 'Paste ' + envVar + '...'; }}
       const dotEl = document.getElementById('dot-' + pId);
-      if (dotEl) {{
-        dotEl.style.background = 'var(--border)';
-        dotEl.style.boxShadow = 'none';
-      }}
+      if (dotEl) dotEl.classList.add('idle');
       const rmEl = document.getElementById('remove-' + pId);
       if (rmEl) rmEl.style.display = 'none';
     }} else {{
@@ -1235,35 +1638,6 @@ html, body {
   background: var(--bg);
   position: relative;
 }
-.chat-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 24px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border-light);
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.model-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 5px 12px;
-  font-size: 12.5px;
-  font-weight: 500;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
-}
-.model-indicator {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--terracotta);
-  flex-shrink: 0;
-}
 .model-select {
   background: transparent;
   border: none;
@@ -1290,25 +1664,9 @@ html, body {
   font-weight: 500;
 }
 .chat-options input[type="checkbox"] {
-  accent-color: var(--terracotta);
+  accent-color: var(--brand);
   cursor: pointer;
 }
-.btn-icon {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  padding: 5px 14px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  transition: all 0.15s ease;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
-}
-.btn-icon:hover {
-  background: var(--bg-subtle);
-}
-
 /* Message stream */
 .chat-messages {
   flex: 1;
@@ -1327,45 +1685,28 @@ html, body {
 /* Welcome Hero - Double Substrate Badge */
 .welcome-hero {
   text-align: center;
-  padding: 36px 20px 20px;
+  padding: 0 20px 110px;
   margin: auto 0;
 }
 .welcome-badge-wrap {
-  margin-bottom: 22px;
+  margin: 28px 0 44px;
   display: inline-block;
 }
 .welcome-badge-outer {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 96px;
-  height: 96px;
-  border-radius: 26px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  box-shadow: 0 10px 28px -4px rgba(0,0,0,0.06), 0 2px 8px -1px rgba(0,0,0,0.03);
-  padding: 8px;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .welcome-badge-outer:hover {
-  transform: translateY(-2px) scale(1.02);
-  box-shadow: 0 16px 36px -4px rgba(0,0,0,0.08), 0 4px 12px -2px rgba(0,0,0,0.04);
+  transform: translateY(-2px) scale(1.03);
 }
 .welcome-badge-inner {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  border-radius: 18px;
-  background: #1c1b18;
-  border: 1px solid rgba(255,255,255,0.08);
-  box-shadow: inset 0 1px 1px rgba(255,255,255,0.15), 0 2px 8px rgba(0,0,0,0.25);
 }
 .welcome-badge-inner img {
-  width: 68px;
-  height: 68px;
+  width: 120px;
+  height: 120px;
   object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(0,0,0,0.12));
 }
 .welcome-title {
   font-family: var(--font-sans);
@@ -1410,13 +1751,13 @@ html, body {
   box-shadow: 0 1px 3px rgba(0,0,0,0.02);
 }
 .prompt-chip:hover {
-  border-color: var(--terracotta);
+  border-color: var(--brand);
   background: var(--card);
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(0,0,0,0.05);
 }
 .prompt-chip-icon {
-  color: var(--terracotta);
+  color: var(--brand);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1495,88 +1836,8 @@ html, body {
 }
 .router-pill b { color: var(--text); }
 
-/* Markdown typography */
-.message-bubble h1, .message-bubble h2, .message-bubble h3 {
-  font-family: var(--font-sans);
-  margin: 16px 0 8px;
-  font-weight: 600;
-  color: var(--text);
-  letter-spacing: -0.01em;
-}
-.message-bubble h1 { font-size: 19px; }
-.message-bubble h2 { font-size: 16px; }
-.message-bubble h3 { font-size: 14px; }
-.message-bubble p { margin: 0 0 12px; }
-.message-bubble p:last-child { margin-bottom: 0; }
-.message-bubble ul, .message-bubble ol {
-  margin: 8px 0 12px;
-  padding-left: 22px;
-}
-.message-bubble li { margin-bottom: 4px; }
-.message-bubble blockquote {
-  margin: 12px 0;
-  padding: 6px 14px;
-  border-left: 3px solid var(--text-muted);
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-}
-.message-bubble code {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-light);
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-.code-block-wrap {
-  position: relative;
-  margin: 14px 0;
-  background: #18181b;
-  border-radius: var(--radius-md);
-  border: 1px solid #27272a;
-  overflow: hidden;
-}
-.code-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
-  background: #27272a;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: #a1a1aa;
-  border-bottom: 1px solid #3f3f46;
-}
-.btn-copy {
-  background: transparent;
-  border: 1px solid #3f3f46;
-  border-radius: 4px;
-  color: #d4d4d8;
-  font-size: 10.5px;
-  padding: 2px 8px;
-  cursor: pointer;
-}
-.btn-copy:hover {
-  background: #3f3f46;
-  color: #fff;
-}
-.code-block-wrap pre {
-  margin: 0;
-  padding: 14px 16px;
-  overflow-x: auto;
-  background: transparent;
-}
-.code-block-wrap code {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.55;
-  color: #f4f4f5;
-  background: transparent;
-  padding: 0;
-  border: none;
-  white-space: pre;
-}
+/* Markdown */
+__MARKDOWN_CSS__
 
 /* Thinking accordion */
 .thinking-box {
@@ -1834,8 +2095,8 @@ html, body {
 </style></head><body>
 <div class="chat-app" id="chat-app">
   __NAV_HEADER__
-  <div class="chat-topbar">
-    <div class="model-pill">
+  <div class="page-toolbar">
+    <div class="tool-pill">
       <span class="model-indicator"></span>
       <select id="model-select" class="model-select">
         <optgroup label="Virtual Smart Routing" id="group-virtual">
@@ -1852,7 +2113,7 @@ html, body {
       <label><input type="checkbox" id="opt-stream" checked> Streaming</label>
       <label><input type="checkbox" id="opt-thinking"> Thinking</label>
       <label title="Strict Privacy: Keep all prompts local and disable cloud routing"><input type="checkbox" id="opt-privacy"> Strict Privacy</label>
-      <button class="btn-icon" id="btn-clear" title="Clear chat (Cmd+K)">Clear</button>
+      <button class="btn" id="btn-clear" title="Clear chat (Cmd+K)">Clear</button>
     </div>
   </div>
 
@@ -1862,7 +2123,7 @@ html, body {
         <div class="welcome-badge-wrap">
           <div class="welcome-badge-outer">
             <div class="welcome-badge-inner">
-              <img src="__GLYPH_URI__" width="70" height="70" alt="Waypost Logo">
+              <img src="__GLYPH_URI__" width="120" height="120" alt="Waypost Logo">
             </div>
           </div>
         </div>
@@ -2016,18 +2277,14 @@ function updateModelIndicator() {
   const selectedOpt = modelSelect.options[modelSelect.selectedIndex];
   const optGroup = selectedOpt ? selectedOpt.parentElement : null;
   const modelVal = modelSelect.value;
-  const ind = document.querySelector('.model-indicator');
 
   let mode = 'auto';
   if (modelVal === 'auto' || modelVal.startsWith('Tier')) {
     mode = 'auto';
-    if (ind) ind.style.background = 'var(--terracotta)';
   } else if (optGroup && optGroup.id === 'group-cloud') {
     mode = 'cloud';
-    if (ind) ind.style.background = 'var(--blue)';
   } else {
     mode = 'local';
-    if (ind) ind.style.background = 'var(--green)';
   }
 
   fetch('/v1/active-model', {
@@ -2254,57 +2511,6 @@ function extractText(obj) {
   return '';
 }
 
-// Lightweight Markdown renderer
-function renderMarkdown(md) {
-  if (md === null || md === undefined) return '';
-  let str = typeof md === 'string' ? md : String(md);
-  if (!str) return '';
-
-  const codeBlockCount = (str.match(/```/g) || []).length;
-  if (codeBlockCount % 2 === 1) {
-    str = str + '\n```';
-  }
-
-  // 1. Code blocks
-  let text = str.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function(match, lang, code) {
-    const l = lang ? lang.trim() : 'text';
-    const escaped = escapeHtml(code.replace(/\n$/, ''));
-    return '<div class="code-block-wrap"><div class="code-header"><span>' + l + '</span><button class="btn-copy" onclick="copyCode(this)">Copy</button></div><pre><code>' + escaped + '</code></pre></div>';
-  });
-
-  // 2. Inline code
-  text = text.replace(/`([^`]+)`/g, function(match, code) {
-    return '<code>' + escapeHtml(code) + '</code>';
-  });
-
-  // 3. Headings
-  text = text.replace(/^### (.*$)/gim, '<h3>$1</h3>')
-             .replace(/^## (.*$)/gim, '<h2>$1</h2>')
-             .replace(/^# (.*$)/gim, '<h1>$1</h1>');
-
-  // 4. Bold & italic
-  text = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-             .replace(/\*(.*?)\*/g, '<em>$1</em>');
-
-  // 5. Blockquotes
-  text = text.replace(/^\> (.*$)/gim, '<blockquote>$1</blockquote>');
-
-  // 6. Lists
-  text = text.replace(/^\s*[-*+] (.*$)/gim, '<li>$1</li>');
-  text = text.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>');
-
-  // 7. Paragraphs
-  const paragraphs = text.split(/\n\n+/);
-  return paragraphs.map(p => {
-    p = p.trim();
-    if (!p) return '';
-    if (p.startsWith('<div') || p.startsWith('<h') || p.startsWith('<ul') || p.startsWith('<blockquote') || p.startsWith('<details')) {
-      return p;
-    }
-    return '<p>' + p.replace(/\n/g, '<br>') + '</p>';
-  }).join('');
-}
-
 function routerPillHtml(meta) {
   const prov = meta.provider || '—';
   const mName = meta.model || '—';
@@ -2317,17 +2523,6 @@ function routerPillHtml(meta) {
           <span><b>Router:</b> ${escapeHtml(prov)} · ${escapeHtml(mName)} · Tier ${escapeHtml(tier)} ${lat ? '· ' + lat : ''} · ${cached}</span>
         </div>
       `;
-}
-
-function copyCode(btn) {
-  const pre = btn.parentElement.nextElementSibling;
-  if (pre) {
-    navigator.clipboard.writeText(pre.innerText).then(() => {
-      const orig = btn.innerText;
-      btn.innerText = 'Copied!';
-      setTimeout(() => { btn.innerText = orig; }, 1500);
-    });
-  }
 }
 
 function appendUserMessage(content, attachments) {
@@ -2363,7 +2558,7 @@ function createAssistantMessage() {
     <div class="assistant-avatar">
       __AVATAR_MARK__
     </div>
-    <div class="message-bubble"><div class="bubble-content"><span class="cursor-blink"></span></div><div class="bubble-meta"></div></div>
+    <div class="message-bubble"><div class="bubble-content md"><span class="cursor-blink"></span></div><div class="bubble-meta"></div></div>
   `;
   messagesList.appendChild(row);
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
@@ -2567,6 +2762,7 @@ async function sendMessage() {
   }
 }
 
+__MARKDOWN_JS__
 restoreSession();
 </script>
 </body></html>"""
@@ -2575,6 +2771,8 @@ restoreSession();
         .replace("__THEME_CSS__", theme_css())
         .replace("__NAV_HEADER__", nav_header("chat"))
         .replace("__AVATAR_MARK__", AVATAR_MARK)
+        .replace("__MARKDOWN_CSS__", MARKDOWN_CSS)
+        .replace("__MARKDOWN_JS__", MARKDOWN_JS)
         .replace("__LOGO_URI__", _LOGO_URI)
         .replace("__GLYPH_URI__", _GLYPH_URI)
     )

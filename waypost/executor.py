@@ -251,8 +251,10 @@ class Executor:
         enable_shadow: bool = True,
         shadow_budget: float = 0.05,
         shadow_timeout_s: float = 30.0,
+        registry: Any | None = None,
     ):
         self.adapter = adapter
+        self.registry = registry
         self.ledger = ledger
         self.breaker = breaker
         self.telemetry = telemetry
@@ -813,7 +815,7 @@ class Executor:
                     # touched — being rate limited is not being unhealthy,
                     # and counting it here used to open a live provider
                     # after four refusals.
-                    self.ledger.penalize(o, exc.retry_after_s, key_index)
+                    self._refused(o, exc, key_index)
                     break  # this key is out — try the next
                 # RETRY: 5xx, timeouts, connection errors. Health signal.
                 self.breaker.on_failure(o.provider)
@@ -830,6 +832,23 @@ class Executor:
             error=ProviderError(Verdict.SWITCH, 429, "quota exhausted", 60.0),
             offering=o,
         )
+
+    def _refused(self, o: Offering, exc: ProviderError, key_index: int) -> None:
+        """A SWITCH refusal: keep the refused offering — and whatever else
+        the refusal covers — out of the ladder for as long as it holds,
+        instead of paying a rung for the same answer on every request."""
+        self.ledger.penalize(o, exc.retry_after_s, key_index)
+        if self.registry is None:
+            return
+        if exc.scope == "free_tier":
+            for other in self.registry.find_by_provider(o.provider):
+                if other.key != o.key and other.model_id.endswith(":free"):
+                    self.ledger.penalize(other, exc.retry_after_s, key_index)
+        if exc.status == 410:
+            # Gone is the provider's own word that the model was retired —
+            # not a blip. Out of the pool now; the daily resurrection probe
+            # brings it back if it ever answers again.
+            self.registry.transition(o.key, "quarantine", "410 gone")
 
     # -------------------------------------------------------------- hedge
     @staticmethod
@@ -1334,7 +1353,7 @@ class Executor:
                 last = exc
                 self.ledger.commit(o, est, 0, key_index)
                 if exc.verdict is Verdict.SWITCH:
-                    self.ledger.penalize(o, exc.retry_after_s, key_index)
+                    self._refused(o, exc, key_index)
                     if exc.status == 429:
                         self.rate_governor.on_rate_limit(o, key_index)
                 else:

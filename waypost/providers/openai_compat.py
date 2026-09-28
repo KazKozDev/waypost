@@ -38,6 +38,11 @@ class ProviderError(Exception):
     status: int
     message: str
     retry_after_s: float = 60.0
+    # What the refusal covers beyond this offering. "free_tier": the
+    # provider's daily allowance for ALL its free models on this key
+    # (OpenRouter's free-models-per-day) — the next :free model of the same
+    # provider is refused the same way.
+    scope: str = ""
 
     def __str__(self) -> str:
         return f"[{self.verdict}] {self.status}: {self.message}"
@@ -70,6 +75,37 @@ def parse_retry_after(value: str | None, default: float = 60.0) -> float:
     return max(0.0, min(delta, 86_400.0))
 
 
+_RESET = re.compile(r'x-ratelimit-reset"?\s*[:=]\s*"?(\d+(?:\.\d+)?)', re.IGNORECASE)
+_DAILY = ("per-day", "per day", "per_day", "daily", "requests per day", "rpd")
+
+
+def quota_reset_s(body: str, headers: httpx.Headers | None = None) -> float | None:
+    """Seconds until a quota resets, from X-RateLimit-Reset.
+
+    OpenRouter sends its daily free-tier reset only inside the 429 body
+    (metadata.headers, epoch milliseconds) and no Retry-After at all: the
+    flat one-minute default then retried an exhausted daily quota on every
+    request until midnight UTC. The value is an epoch in ms or s, or a
+    delta in seconds; None when absent or already past.
+    """
+    raw = headers.get("x-ratelimit-reset") if headers else None
+    if raw is None:
+        m = _RESET.search(body or "")
+        raw = m.group(1) if m else None
+    try:
+        value = float(raw) if raw is not None else None
+    except ValueError:
+        return None
+    if value is None:
+        return None
+    now = datetime.now(timezone.utc).timestamp()
+    if value > 1e12:
+        value = value / 1000 - now
+    elif value > 1e9:
+        value -= now
+    return min(value, 86_400.0) if value > 0 else None
+
+
 def classify_error(
     status: int, body: str, headers: httpx.Headers | None = None
 ) -> ProviderError:
@@ -84,7 +120,22 @@ def classify_error(
         # made it a one-minute rate limit retried on every request.
         return ProviderError(Verdict.SWITCH, status, body[:300], 86400.0)
     if status == 429 or "rate limit" in low or "quota" in low:
-        return ProviderError(Verdict.SWITCH, status, body[:300], retry_after)
+        reset = quota_reset_s(body, headers)
+        zero = headers is not None and any(
+            k.lower().startswith("x-ratelimit-limit") and v.strip() == "0"
+            for k, v in headers.items()
+        )
+        if zero:
+            # A limit of zero is not a busy minute: the model is not in this
+            # key's plan (Mistral answers so for models outside the tier).
+            retry_after = 86400.0
+        elif reset is not None:
+            retry_after = max(retry_after, reset)
+        elif any(w in low for w in _DAILY):
+            # A daily quota with no reset stated: an hour, not a minute.
+            retry_after = max(retry_after, 3600.0)
+        scope = "free_tier" if "free-models-per" in low else ""
+        return ProviderError(Verdict.SWITCH, status, body[:300], retry_after, scope)
     if status in (401, 403):
         return ProviderError(Verdict.SWITCH, status, "auth failed", 3600.0)
     if (

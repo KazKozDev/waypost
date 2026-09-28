@@ -77,6 +77,11 @@ class ChatRequest(BaseModel):
     # this caller's work. Put first while it is alive, so an agent keeps one
     # head across its steps instead of a different model every step.
     prefer_model: str | None = None
+    # Router extension: how hard to fight a failed verification. "light" —
+    # for callers that check and retry on their own (the swarm): one other
+    # model at most, no self-consistency sampling, no fan-out. Those turn
+    # one bad answer into a dozen calls against free daily quotas.
+    escalation: Literal["full", "light"] | None = None
 
     def provider_payload(self, model_id: str) -> dict[str, Any]:
         """Provider request body: router extensions stripped out."""
@@ -93,6 +98,7 @@ class ChatRequest(BaseModel):
             "avoid_families",
             "tier_hint",
             "prefer_model",
+            "escalation",
             "model",
             "stream",
             "max_completion_tokens",

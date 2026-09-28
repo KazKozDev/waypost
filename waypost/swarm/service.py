@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import uuid
@@ -164,3 +166,20 @@ class SwarmService:
         RunStore(directory).event("resume_requested")
         if not self._running(directory):
             self._launch(directory, resume=True)
+
+    def delete(self, run_id: str):
+        """Stop the run if it is still working, then remove it with its files."""
+        directory = self.directory(run_id)
+        if self._running(directory):
+            pid = json.loads((directory / "process.json").read_text())["pid"]
+            try:
+                os.killpg(pid, signal.SIGTERM)  # launched with start_new_session
+            except OSError:
+                pass
+            process = self._processes.pop(pid, None)
+            if process is not None:
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(pid, signal.SIGKILL)
+        shutil.rmtree(directory)

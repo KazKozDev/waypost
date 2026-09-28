@@ -119,7 +119,7 @@ class WaypostLLM:
                 # A 200 with no text is a bad sample, not a routing failure:
                 # one fresh draw is cheaper than failing the whole run.
                 self.store.event("llm_error", session=self.session, status=200,
-                                 error=f"{exc} — повтор")
+                                 error=f"{exc} — retrying")
                 return self._run(task, kwargs.get("messages"))
         except Exception as exc:
             self.last_error = exc
@@ -146,6 +146,9 @@ class WaypostLLM:
             "stream": False, "session_id": self.session,
             "latency_class": "batch", "no_cache": True,
             "idempotency_key": str(uuid.uuid4()),
+            # The swarm re-asks on a bad answer itself; the router's
+            # sampling and fan-out on top of that only burn quota and time.
+            "escalation": "light",
         }
         if self.schema is not None:
             # Lets Waypost's verifier reject valid JSON with the wrong
@@ -170,7 +173,7 @@ class WaypostLLM:
             payload["max_tokens"] = min(MAX_TOKENS_CEILING, payload["max_tokens"] * 2)
             payload["idempotency_key"] = str(uuid.uuid4())
             self.store.event("llm_error", session=self.session, status=200,
-                             error=f"{exc} — повтор с max_tokens={payload['max_tokens']}")
+                             error=f"{exc} — retrying with max_tokens={payload['max_tokens']}")
             self.budget.reserve()
             content = self._exchange(payload)
         self.last_response = content

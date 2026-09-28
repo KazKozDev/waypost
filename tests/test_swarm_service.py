@@ -82,3 +82,22 @@ def test_resume_launch_passes_current_router(tmp_path, monkeypatch):
     command = commands[0]
     assert "resume" in command
     assert command[command.index("--base-url") + 1] == "http://127.0.0.1:8080/v1"
+
+
+def test_delete_removes_run_and_stops_its_process(tmp_path, monkeypatch):
+    import os
+    service = SwarmService(tmp_path, "http://127.0.0.1:8081/v1")
+    monkeypatch.setattr(service, "_launch", lambda directory, **kwargs: None)
+    run_id = service.create("Old task")
+    directory = service.directory(run_id)
+    (directory / "process.json").write_text('{"pid": 424242}')
+    killed = []
+    monkeypatch.setattr(service, "_running", lambda d: True)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid))
+    service.delete(run_id)
+    assert killed == [424242] and not directory.exists()
+    assert service.list_runs() == []
+    with pytest.raises(FileNotFoundError):
+        service.delete(run_id)
+    with pytest.raises(ValueError):
+        service.delete("../../etc")

@@ -236,6 +236,11 @@ def _offering_from_local(
         quality_score=quality,
         ttft_p50_ms=ttft,
         weight=1.0,
+        # A cloud model is admitted the way OpenRouter's are: measured by
+        # the probe before it takes traffic. Its tier and quality here are
+        # guesses from the name, and ollama.com's catalog lists paid (402)
+        # and retired (410) models next to free ones.
+        lifecycle="active" if is_local else "candidate",
     )
 
 
@@ -399,6 +404,8 @@ async def discover_provider(
                 )
             else:
                 o = _offering_from_local(provider.provider, provider.base_url, mid)
+            if not provider.discover and o.model_id not in known:
+                continue
 
             if registry.add(o):
                 added.append(o.key)
@@ -416,6 +423,8 @@ async def discover_provider(
             if not verdict.is_free:
                 continue
             o = _offering_from_openrouter(provider, m, verdict)
+            if not provider.discover and o.model_id not in known:
+                continue
             if registry.add(o):
                 added.append(o.key)
         return {

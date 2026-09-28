@@ -159,7 +159,7 @@ def test_repeated_invalid_review_replans_then_finishes_on_its_own(tmp_path):
     backend = script(**many, **{"supervisor": [plan()] * 12, "review-verdict": [invalid] * 60})
     state = SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")
     assert state["status"] == "completed"
-    assert "Завершено автономно" in state["draft"]
+    assert "Finished autonomously" in state["draft"]
     assert any(e == "replan" for e in (json.loads(l)["event"] for l in
                (tmp_path / "events.jsonl").read_text().splitlines()))
 
@@ -277,7 +277,7 @@ def test_endless_failed_reviews_finish_best_effort(tmp_path):
     backend = script(**many, **{"supervisor": [plan()] * 12, "review-verdict": [failing] * 40})
     state = SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")
     assert state["status"] == "completed"
-    assert "Завершено автономно" in state["draft"] and "still missing X" in state["draft"]
+    assert "Finished autonomously" in state["draft"] and "still missing X" in state["draft"]
 
 
 def test_progress_agent_can_reject_reviewers_premature_success(tmp_path):
