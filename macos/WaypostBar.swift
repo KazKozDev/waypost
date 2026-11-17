@@ -23,11 +23,20 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
     static let shared = AppWindowController()
     private var window: NSWindow?
     private var webView: WKWebView?
+    private var requestedPage: URLRequest?
+    private var pageNavigation: WKNavigation?
+    private var retriesRemaining = 0
+
+    private func loadPage(_ request: URLRequest, in webView: WKWebView) {
+        requestedPage = request
+        retriesRemaining = 15
+        pageNavigation = webView.load(request)
+    }
 
     func show(url: URL, title: String = "Waypost") {
         let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         if let win = window, let wv = webView {
-            wv.load(req)
+            loadPage(req, in: wv)
             win.title = title
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -60,7 +69,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.uiDelegate = self
         wv.navigationDelegate = self
-        wv.load(req)
         self.webView = wv
 
         let win = NSWindow(
@@ -81,6 +89,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         self.window = win
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        loadPage(req, in: wv)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -88,6 +97,31 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
     }
 
     // MARK: - WKNavigationDelegate
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let navigation, navigation === pageNavigation, let request = requestedPage else { return }
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        let canRetry = failure.domain == NSURLErrorDomain &&
+            [NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut].contains(failure.code)
+        if canRetry && retriesRemaining > 0 {
+            retriesRemaining -= 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak webView] in
+                guard let self, let webView, self.pageNavigation === navigation,
+                      self.window?.isVisible == true else { return }
+                self.pageNavigation = webView.load(request)
+            }
+            return
+        }
+        pageNavigation = nil
+        webView.loadHTMLString("""
+            <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+            <body style="font: 16px -apple-system; margin: 48px">
+            <h1>Waypost could not load</h1>
+            <p>Check the server status in the menu bar, then choose Open Waypost again.</p>
+            </body>
+            """, baseURL: nil)
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,

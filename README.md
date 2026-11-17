@@ -371,12 +371,13 @@ debugging turns into guesswork.
 
 ### Autonomous agent swarm (optional)
 
-Swarms agents can now solve multi-step tasks through this router: a supervisor
-builds a dependency graph, specialists execute ready tasks concurrently, and
-an independent reviewer triggers repair rounds. Runs preserve checkpoints,
-artifacts and tool observations. A progress agent checks for stalled work,
-redirects specialists or replans, and asks for guidance when progress stops.
-Overall call, step and round limits are unset by default.
+The default engine uses a shared task board: agents execute ready tasks,
+split compound work and integrate their results. Independent checkers accept
+results; failed or unavailable checks produce a **partial** result, never a
+successful learning signal. Checkpoints preserve both work and verification.
+The older coordinator and pipeline engines remain available.
+Defaults bound a run to 200 LLM calls, 40 actions per agent attempt, 64 tasks
+and 1,800 seconds. Explicit configuration can override these limits.
 
 The **Рой** tab after Chat lets you start a task, read the live agent journal,
 send corrections, pause, interrupt and resume a run.

@@ -58,6 +58,12 @@ class Offering:
     free: bool = True
     free_source: str = pricing.Source.MANIFEST.value
     free_detail: str = ""
+    # The provider's /models prices are a paid plan's list prices that a
+    # free-plan key is never billed (Groq). Such a model counts as free
+    # only while the key's stated limits are within the manifest's, which
+    # records the free plan: None = not seen yet, so paid (fail-closed).
+    list_prices: bool = False
+    plan_free: bool | None = None
 
     # Limits. None = unlimited (a local model).
     limit_rpm: int | None = None
@@ -131,6 +137,24 @@ class Offering:
         self.free_source = verdict.source.value
         self.free_detail = verdict.detail
         return (was_free, was_source) != (self.free, self.free_source)
+
+    def note_plan(self, on_free_plan: bool) -> bool:
+        """Apply what the key's stated limits say about its plan. True if
+        the paidness changed. Leaving the free plan is final for the
+        process: one key over the free limits is enough to pay."""
+        if not self.list_prices or self.plan_free is False:
+            return False
+        self.plan_free = on_free_plan
+        if self.free_source == pricing.Source.BILLED.value:
+            return False
+        if on_free_plan and not self.free and self.free_source == pricing.Source.API.value:
+            return self.set_pricing(pricing.Verdict(
+                pricing.Cost.FREE, pricing.Source.PLAN,
+                f"list price; key states free-plan limits ({self.free_detail})"))
+        if not on_free_plan and self.free:
+            return self.set_pricing(pricing.Verdict(
+                pricing.Cost.PAID, pricing.Source.PLAN, "key states paid-plan limits"))
+        return False
 
     @property
     def key(self) -> str:
@@ -260,6 +284,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         free=verdict.is_free,
         free_source=verdict.source.value,
         free_detail=verdict.detail,
+        list_prices=provider.get("list_prices", False),
         limit_rpm=limits.get("rpm"),
         limit_rpd=limits.get("rpd"),
         limit_tpm=limits.get("tpm"),
@@ -292,6 +317,7 @@ LEARNED_FIELDS = (
     "dead_streak",
     "quarantined_at",
     "runtime_available",
+    "plan_free",
     "enabled",
     "weight",
     "caps",
@@ -359,6 +385,24 @@ class Registry:
                 o.runtime_available = available
                 updated += 1
         return updated
+
+    def note_plan(self, o: Offering, stated: dict[str, int]) -> list[str]:
+        """A key stated its limits. Within the manifest's (the free plan)
+        on every limit both name, the provider's list-priced models are
+        free; above any of them, paid. Returns the keys that changed."""
+        if not o.list_prices:
+            return []
+        declared = {"rpm": o.limit_rpm, "rpd": o.limit_rpd, "tpm": o.limit_tpm}
+        compared = [(v, declared[n]) for n, v in stated.items() if declared.get(n)]
+        if not compared:
+            return []
+        on_free = all(v <= limit for v, limit in compared)
+        changed = [m.key for m in self._offerings.values()
+                   if m.provider == o.provider and m.note_plan(on_free)]
+        for key in changed:
+            log.warning("pricing %s: %s/plan (stated limits)", key,
+                        "free" if on_free else "paid")
+        return changed
 
     def find_by_model_id(self, model_id: str) -> Offering | None:
         """For an explicit request of a specific model bypassing the

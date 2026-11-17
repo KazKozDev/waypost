@@ -294,3 +294,72 @@ async def test_a_discovered_cloud_ollama_model_waits_for_its_probe():
     await discover_provider(FakeAdapter([{"id": "gemma4:31b"}, {"id": "new-model:70b"}]), registry, seed)
     new = registry.get("ollama/cloud/new-model:70b")
     assert new is not None and new.lifecycle == "candidate" and new not in registry.usable()
+
+
+@pytest.mark.asyncio
+async def test_a_local_runtime_too_busy_to_answer_stays_in_routing():
+    # Ollama loading a 21 GB model answers /models a minute late. That is a
+    # busy runtime, not a missing one; a refused connection still removes it.
+    import httpx
+
+    class SlowAdapter:
+        async def list_models(self, o, timeout=30.0):
+            raise httpx.ReadTimeout("loading")
+
+    class DownAdapter:
+        async def list_models(self, o, timeout=30.0):
+            raise httpx.ConnectError("refused")
+
+    local = Offering(provider="local", model_id="qwen", base_url="http://127.0.0.1:11434/v1",
+                     is_local=True, runtime_available=True)
+    registry = Registry([local])
+    busy = await discover_provider(SlowAdapter(), registry, local)
+    assert busy["status"] == "busy"
+    assert local.usable is True
+    await discover_provider(DownAdapter(), registry, local)
+    assert local.usable is False
+
+
+def _groq():
+    paid = Offering(provider="groq", model_id="gpt-oss-20b", base_url="https://g/v1",
+                    list_prices=True, limit_rpd=1000, limit_tpm=8000)
+    plain = Offering(provider="groq", model_id="allam-2-7b", base_url="https://g/v1",
+                     list_prices=True, limit_rpd=7000, limit_tpm=6000)
+    return paid, plain, Registry([paid, plain])
+
+
+LISTED = [{"id": "gpt-oss-20b", "pricing": {"prompt": "0.000000075", "completion": "0.0000003"}},
+          {"id": "allam-2-7b"}]
+
+
+@pytest.mark.asyncio
+async def test_a_list_price_is_paid_until_the_key_shows_the_free_plan():
+    paid, plain, registry = _groq()
+    await discover_provider(FakeAdapter(LISTED), registry, paid)
+    assert paid.free is False  # fail-closed: the plan is not known yet
+    # Any model of the provider shows the account's plan, even a free one.
+    registry.note_plan(plain, {"rpd": 7000, "tpm": 6000})
+    assert paid.free is True and paid.free_source == "plan"
+    # The next discovery sees the same list price and leaves it free.
+    await discover_provider(FakeAdapter(LISTED), registry, paid)
+    assert paid.free is True
+
+
+@pytest.mark.asyncio
+async def test_paid_plan_limits_make_list_priced_models_paid_for_good():
+    paid, plain, registry = _groq()
+    await discover_provider(FakeAdapter(LISTED), registry, paid)
+    registry.note_plan(paid, {"rpd": 1000, "tpm": 8000})
+    assert paid.free is True
+    registry.note_plan(paid, {"rpd": 500_000, "tpm": 250_000})  # Developer
+    assert paid.free is False and plain.free is False
+    registry.note_plan(paid, {"rpd": 1000, "tpm": 8000})  # another key, free
+    assert paid.free is False
+
+
+def test_a_provider_without_list_prices_ignores_stated_limits():
+    o = Offering(provider="mistral", model_id="m", base_url="https://m/v1",
+                 limit_rpm=30, free=False, free_source="api")
+    registry = Registry([o])
+    assert registry.note_plan(o, {"rpm": 2}) == []
+    assert o.free is False

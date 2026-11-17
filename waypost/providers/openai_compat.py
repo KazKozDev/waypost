@@ -11,6 +11,7 @@ classification, fallback turns into guesswork.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -23,6 +24,8 @@ import httpx
 from ..prefix import build_payload
 from ..registry import Offering
 from ..schemas import ChatRequest
+
+log = logging.getLogger("waypost.providers")
 
 
 class Verdict(str, Enum):
@@ -171,6 +174,10 @@ def classify_error(
             "tools is not supported",
             "function calling is not supported",
             "not support tool",
+            # Groq's json mode: the model produced invalid JSON for this
+            # request. The model failed, not the request; another may not.
+            "json_validate_failed",
+            "failed to generate json",
         )
     ):
         return ProviderError(Verdict.SWITCH, status, body[:300], 1.0)
@@ -184,6 +191,17 @@ def classify_error(
 class OpenAICompatAdapter:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
+        # Called with (offering, api_key, headers) on every provider
+        # response: the limits a provider states live in its headers.
+        self.on_limits: Any | None = None
+
+    def _report_limits(self, o: Offering, api_key: str | None, headers: Any) -> None:
+        if self.on_limits is None:
+            return
+        try:
+            self.on_limits(o, api_key if api_key is not None else o.api_key, headers)
+        except Exception:  # noqa: BLE001 - bookkeeping must not fail a call
+            log.exception("rate-limit headers from %s not applied", o.key)
 
     def _headers(
         self,
@@ -224,6 +242,7 @@ class OpenAICompatAdapter:
         except (httpx.TimeoutException, httpx.ConnectError) as exc:
             raise ProviderError(Verdict.RETRY, 408, str(exc), 1.0) from exc
 
+        self._report_limits(o, api_key, r.headers)
         if r.status_code >= 400:
             raise classify_error(r.status_code, r.text, r.headers)
         return r.json()
@@ -260,6 +279,7 @@ class OpenAICompatAdapter:
                     headers=self._headers(o, api_key, idempotency_key),
                     timeout=stream_timeout,
                 ) as r:
+                    self._report_limits(o, api_key, r.headers)
                     if r.status_code >= 400:
                         body = (await r.aread()).decode("utf-8", "replace")
                         # Some compatible APIs reject the optional OpenAI

@@ -10,14 +10,16 @@ from waypost.ledger import Ledger
 from waypost.providers.openai_compat import ProviderError, Verdict, classify_error
 from waypost.registry import Offering, Registry
 
-OPENROUTER_DAILY = json.dumps({"error": {
-    "message": "Rate limit exceeded: free-models-per-day-high-balance. ", "code": 429,
-    "metadata": {"headers": {"X-RateLimit-Limit": "1000", "X-RateLimit-Remaining": "0",
-                             "X-RateLimit-Reset": str(int((time.time() + 5 * 3600) * 1000))}}}})
+def openrouter_daily():
+    # Calculate at use time: a full suite can run long after collection.
+    return json.dumps({"error": {
+        "message": "Rate limit exceeded: free-models-per-day-high-balance. ", "code": 429,
+        "metadata": {"headers": {"X-RateLimit-Limit": "1000", "X-RateLimit-Remaining": "0",
+                                 "X-RateLimit-Reset": str(int((time.time() + 5 * 3600) * 1000))}}}})
 
 
 def test_a_daily_quota_waits_until_its_reset_not_a_minute():
-    exc = classify_error(429, OPENROUTER_DAILY, httpx.Headers())
+    exc = classify_error(429, openrouter_daily(), httpx.Headers())
     assert exc.verdict is Verdict.SWITCH and exc.scope == "free_tier"
     assert 5 * 3600 - 60 < exc.retry_after_s <= 5 * 3600
 
@@ -54,7 +56,7 @@ def test_the_free_tier_quota_blocks_every_free_model_of_that_provider(tmp_path):
     a, b = _offering("openrouter", "x/a:free"), _offering("openrouter", "y/b:free")
     paid, other = _offering("openrouter", "z/paid"), _offering("groq", "w:free")
     registry, ledger, ex = _stack(tmp_path, a, b, paid, other)
-    Executor._refused(ex, a, classify_error(429, OPENROUTER_DAILY, httpx.Headers()), 0)
+    Executor._refused(ex, a, classify_error(429, openrouter_daily(), httpx.Headers()), 0)
     assert not ledger.can_afford(a, 10) and not ledger.can_afford(b, 10)
     assert ledger.can_afford(paid, 10) and ledger.can_afford(other, 10)
 

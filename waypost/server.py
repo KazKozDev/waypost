@@ -71,7 +71,7 @@ from .experiment import Arm, Experiment, ExperimentRegistry, compare as compare_
 from .feedback import FeedbackCollector
 from .latency import LatencyTracker
 from .neighbors import NeighborIndex
-from .ratelimit import RateGovernor
+from .ratelimit import RateGovernor, limits_from_headers
 from .selfupdate import ProbeTriggers, RegistryReloader, collect_triggers
 from .probe import apply_to_registry, latest as latest_probes
 from .probe import probe_all, store as store_probes, summarize_by_tier
@@ -305,6 +305,13 @@ async def lifespan(app: FastAPI):
         limits=httpx.Limits(max_connections=64, max_keepalive_connections=32)
     )
     adapter = OpenAICompatAdapter(client)
+    # Limits a provider states below the manifest tighten the quota; for a
+    # list-priced provider they also show whether the key pays.
+    def on_limits(o, api_key, headers):
+        rate_governor.on_headers(o, api_key, headers)
+        registry.note_plan(o, limits_from_headers(o.provider, headers))
+
+    adapter.on_limits = on_limits
 
     # Do not accept traffic with manifest-only local availability.  A local
     # process must answer /models and expose the configured model first.

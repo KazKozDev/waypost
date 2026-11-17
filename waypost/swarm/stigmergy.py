@@ -11,12 +11,15 @@ swarm stops by itself when the goal is done.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import json
 import re
+import time
 
-from .models import QuorumVote
+from .evidence import evidence_errors, file_hashes
+
+from .models import Action
 
 # Safety net only.
 MAX_DEPTH = 3
@@ -24,8 +27,8 @@ MAX_ATTEMPTS = 3
 STALE_STEPS = 3
 QUORUM = 3
 KINDS = ("build", "check", "research", "analyze", "write", "decide")
-MAX_VERIFY_FAILS = 2
-_PASSTHROUGH = ("RunInterrupted", "BudgetExceeded")
+_PASSTHROUGH = ("RunInterrupted", "BudgetExceeded", "ReplanRequested")
+TERMINAL = {"done", "partial", "blocked", "dead_end"}
 
 AGENT_RULES = (
     "You are one agent of a swarm. There are no meetings: the board shows what is done, claimed and "
@@ -36,9 +39,10 @@ AGENT_RULES = (
     "(web_search, fetch_url), never your memory; numbers — compute them (run_python); code — run it and "
     "its tests; text — meet every requirement of the task (length, tone, points). Set work_kind to what "
     "you did (research/analyze/write/decide/build). An independent agent will check your proof.\n"
-    "- kind=split: ONLY after a previous attempt showed the task is too big for one agent (see your "
-    "notes): 2-6 subtasks (id, goal, kind of build/research/analyze/write/decide/check, depends_on). Your "
-    "first attempt must do the task itself.\n"
+    "- kind=split: for a genuinely compound task, create 2-6 independent or dependent subtasks "
+    "(id, goal, kind, depends_on naming siblings). You may split on the first attempt. Subtask kind: "
+    "research = find, download or extract facts from sources; analyze = compute numbers from data; "
+    "build = make a program or files that must run; write = a text; decide = a choice.\n"
     "- kind=dead_end: truly impossible here; answer = the exact reason. First obtain what is missing — "
     "search the web, open the source, install a package. Missing information you can look up is not a "
     "dead end.\n"
@@ -56,6 +60,9 @@ VERIFY_HOW = {
     "research": "Open every cited source with fetch_url and check each important claim is actually "
                 "supported there. An important claim with no source, or a source that does not say it, is "
                 "a problem. If sources are missing, look the facts up yourself and report what is wrong.",
+    "build": "Run the actual deliverable with run_artifact(path, tests_path if available). Check tests and all "
+             "acceptance requirements; a successful unrelated Python command is not verification.",
+    "check": "Check every requirement and the supporting artifacts. Report all unresolved issues.",
     "analyze": "Recompute every number independently with run_python from the task's data. Any mismatch "
                "is a problem; give the correct value.",
     "write": "Check the text against every requirement stated in the task: length (count words with "
@@ -70,10 +77,15 @@ VERIFY_RULES = (
     "gathered yourself is thrown away. FIRST list every requirement the task states — how many points or "
     "items, length, language, format, what must be included — and check each one separately; any unmet "
     "requirement is a problem, as is a result that is cut off or incomplete. {how}\nFinish with kind=final and answer starting with the word VERIFIED if it holds up, or "
-    "with PROBLEMS: followed by one problem per line."
+    "with PROBLEMS: followed by one problem per line. For research, analyze and build, VERIFIED also "
+    "requires checked_claims: [{{claim, evidence: [{{observation_id, excerpt}}]}}]. Copy exact excerpts "
+    "from your successful observations, cover every important claim and every cited source. Research "
+    "requires fetch_url; analyze requires an independent calculation; build requires run_artifact. "
+    "Check publication/event dates against the requested time, distinguish current state from historical "
+    "news, and report unknown or conflicting dates instead of assuming freshness."
 )
 # Kinds whose check is meaningless without gathered evidence.
-EVIDENCE_KINDS = ("research", "analyze")
+EVIDENCE_KINDS = ("research", "analyze", "build")
 
 
 def _looks_cut_off(text: str) -> bool:
@@ -88,20 +100,9 @@ def _looks_cut_off(text: str) -> bool:
     return text[-1] in ",:;([{«\"'—-"
 
 
-def _looks_like_json(text: str) -> bool:
-    text = text.strip()
-    if not text or text[0] not in "{[":
-        return False
-    try:
-        json.loads(text)
-        return True
-    except ValueError:
-        return False
-
-
 def _fingerprint(goal: str) -> str:
-    words = re.findall(r"\w+", goal.lower())
-    return hashlib.sha256(" ".join(words).encode()).hexdigest()[:16]
+    # Punctuation can change the task (C++ vs C#, x > y vs x < y).
+    return hashlib.sha256(" ".join(goal.casefold().split()).encode()).hexdigest()[:16]
 
 
 class StigmergyMixin:
@@ -119,30 +120,27 @@ class StigmergyMixin:
     def _new_task(self, tid: str, goal: str, kind: str = "build", parent: str | None = None,
                   depends_on=(), depth: int = 0, fresh: bool = False) -> dict:
         tasks = self._tasks()
-        fp = _fingerprint(goal)
-        # A follow-up repeated word for word asks for the work again, not
-        # for the old answer.
-        twin = None if fresh else next(
-            (t for t in tasks.values() if t["fp"] == fp and t["status"] in ("done", "dead_end")), None)
+        deps = list(depends_on)
+        # Reuse is scoped to the same turn, requirements, inputs and dependencies.
+        inputs = self.store.workspace / "inputs"
+        input_files = [str(p.relative_to(self.store.workspace)) for p in inputs.rglob("*") if p.is_file()]
+        scope = {"goal": _fingerprint(goal), "kind": kind, "turn": self._goal_id(),
+                 "revision": self.state.get("requirements_revision", 0), "parent": parent,
+                 "inputs": file_hashes(self.store.workspace, input_files), "dependencies": deps}
+        fp = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
         task = {"id": tid, "goal": goal, "kind": kind if kind in KINDS or kind == "auto" else "build",
-                "parent": parent,
-                "depends_on": list(depends_on), "depth": depth, "fp": fp, "status": "needed",
+                "parent": parent, "depends_on": deps, "depth": depth, "fp": fp, "status": "needed",
                 "attempts": 0, "notes": [], "children": [], "result": "", "files": [], "verified": False}
+        # Dependent work is cheap to execute again and unsafe to memoize before
+        # dependency versions are known. Transient dead ends are never reused.
+        twin = None if fresh or deps else next(
+            (t for t in tasks.values() if t["fp"] == fp and self._reusable(t)), None)
         if twin:
-            # Solved (or proven impossible) before: take that mark, not the work.
-            task.update(status=twin["status"], result=twin["result"], files=twin["files"],
-                        verified=twin["verified"], reused=twin["id"])
-            self.store.event("task_reused", task=tid, twin=twin["id"], status=twin["status"])
-        else:
-            ancestors, up = set(), parent
-            while up:
-                ancestors.add(up)
-                up = tasks[up].get("parent")
+            self._reuse(task, twin)
+        elif not fresh and not deps:
             busy = next((t for t in tasks.values() if t["fp"] == fp and t["id"] != tid
-                         and t["id"] not in ancestors
                          and t["status"] in ("needed", "claimed", "waiting")), None)
             if busy:
-                # Someone already has this work: wait for it and take its result.
                 task["depends_on"].append(busy["id"])
                 task["twin"] = busy["id"]
         tasks[tid] = task
@@ -150,24 +148,44 @@ class StigmergyMixin:
                          depends_on=list(depends_on), status=task["status"])
         return task
 
+    def _reusable(self, task):
+        return (task["status"] == "done" and task.get("verified")
+                and task.get("work_kind") not in ("research", "decide")
+                and task.get("verified_at", 0) + 86400 > time.time()
+                and task.get("artifact_hashes", {}) == file_hashes(self.store.workspace, task["files"]))
+
+    def _reuse(self, task, twin):
+        task.update(status="done", result=twin["result"], files=list(twin["files"]), verified=True,
+                    reused=twin["id"], assessment="accepted", verified_at=twin["verified_at"],
+                    artifact_hashes=dict(twin.get("artifact_hashes", {})), work_kind=twin.get("work_kind"))
+        self.store.event("task_reused", task=task["id"], twin=twin["id"], status="done")
+
     def _ready_tasks(self) -> list[dict]:
         tasks = self._tasks()
-        finished = {tid for tid, t in tasks.items() if t["status"] in ("done", "dead_end")}
         ready = []
         for t in tasks.values():
             if t["status"] != "needed":
                 continue
-            # A dependency on a twin still being worked on waits for it.
-            if all(dep in finished or dep not in tasks for dep in t["depends_on"]):
+            twin = tasks.get(t.get("twin", ""))
+            if twin and twin["status"] in TERMINAL - {"done"}:
+                t["depends_on"].remove(t.pop("twin"))
+            if any(dep not in tasks or tasks[dep]["status"] in TERMINAL - {"done"}
+                   for dep in t["depends_on"]):
+                t.update(status="blocked", assessment="blocked",
+                         result="Required dependency is missing or was not accepted")
+                continue
+            if all(tasks[dep]["status"] == "done" for dep in t["depends_on"]):
                 ready.append(t)
-        return sorted(ready, key=lambda t: -t["depth"])  # leaves first
+        # Untouched work before rework: a task sent back by its checker must
+        # not take the agents again while its siblings have not started.
+        return sorted(ready, key=lambda t: (t["attempts"] > 0, -t["depth"]))
 
     def _wake_parents(self):
         """A parent waiting on its subtasks is needed again when all of them
         are finished: its agent integrates their results."""
         tasks = self._tasks()
         for t in tasks.values():
-            if t["status"] == "waiting" and all(tasks[c]["status"] in ("done", "dead_end") for c in t["children"]):
+            if t["status"] == "waiting" and all(tasks[c]["status"] in TERMINAL for c in t["children"]):
                 t["status"] = "needed"
                 self.store.event("task_ready_to_integrate", task=t["id"])
 
@@ -179,8 +197,16 @@ class StigmergyMixin:
         tasks = self._tasks()
         text = "\n\n".join(m["text"] for m in messages)
         goal = tasks.get(self._goal_id())
-        if goal is None or goal["status"] not in ("done", "dead_end"):
+        if goal is None or goal["status"] not in TERMINAL:
             self.state.setdefault("corrections", []).append(text)
+            self.state["requirements_revision"] = self.state.get("requirements_revision", 0) + 1
+            for tid in self._goal_tree():
+                t = tasks[tid]
+                t.update(status="waiting" if t["children"] else "needed", verified=False,
+                         assessment="pending", attempts=0)
+                for field in ("active_key", "twin", "reused", "verify_fails", "unresolved_conflict"):
+                    t.pop(field, None)
+                t["notes"].append("Requirements changed; recheck the work against the user correction.")
             return
         turn = self.state["turn"] = self.state.get("turn", 1) + 1
         tid = f"goal{turn}"
@@ -225,30 +251,63 @@ class StigmergyMixin:
             self.state["swarm_recovered"] = True
         self._wake_parents()
         goal = tasks[self._goal_id()]
-        if goal["status"] in ("done", "dead_end"):
+        if goal["status"] in TERMINAL:
             self._swarm_finish(goal)
             return
-        ready = self._ready_tasks()
         marks_before = json.dumps({tid: t["status"] for tid, t in tasks.items()}, sort_keys=True)
-        if ready:
-            batch = ready[: max(1, self.config.concurrency)]
-            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                futures = [pool.submit(self._swarm_work, t) for t in batch]
-                errors = []
-                for future in as_completed(futures):
-                    try:
-                        future.result()
-                    except Exception as exc:  # noqa: BLE001
-                        errors.append(exc)
-            if errors:
-                raise errors[0]
-        marks_after = json.dumps({tid: t["status"] for tid, t in tasks.items()}, sort_keys=True)
+        self._run_queue(goal)
+        with self.budget.lock:
+            marks_after = json.dumps({tid: t["status"] for tid, t in tasks.items()}, sort_keys=True)
         if marks_after == marks_before:
             stale = self.state["swarm_stale"] = self.state.get("swarm_stale", 0) + 1
             if stale >= STALE_STEPS:
                 self._swarm_finish(goal, reason=f"{stale} steps without a single mark changing")
         else:
             self.state["swarm_stale"] = 0
+
+    def _run_queue(self, goal: dict):
+        """Keep every agent busy: the moment one finishes, the next ready
+        task goes to it. Waiting for a whole batch left a slot idle behind
+        the slowest agent, and a rejected task that came straight back took
+        the slots again while its siblings never started.
+
+        Returns when nothing is ready and nothing is running, or early (after
+        the running agents finish) when the user wrote, a worker failed, or
+        the goal is over — the engine loop handles those between steps."""
+        slots = max(1, self.config.concurrency)
+        tasks = self._tasks()
+        running: dict = {}
+        error: BaseException | None = None
+        with ThreadPoolExecutor(max_workers=slots) as pool:
+            while True:
+                stop = (error is not None or goal["status"] in TERMINAL
+                        or bool(self.store.control().get("messages")))
+                if not stop and len(running) < slots:
+                    try:
+                        self.budget.check()
+                    except Exception as exc:  # noqa: BLE001 - raised after the rest finish
+                        error, stop = exc, True
+                if not stop:
+                    with self.budget.lock:
+                        self._wake_parents()
+                        ready = [t for t in self._ready_tasks() if t["id"] not in running]
+                        for task in ready[: slots - len(running)]:
+                            task["status"] = "claimed"  # no second agent takes it
+                            running[task["id"]] = pool.submit(self._swarm_work, task)
+                if not running:
+                    break
+                done, _ = wait(list(running.values()), return_when=FIRST_COMPLETED)
+                for tid in [tid for tid, f in running.items() if f in done]:
+                    future = running.pop(tid)
+                    try:
+                        future.result()
+                    except Exception as exc:  # noqa: BLE001
+                        if error is None:
+                            error = exc
+                        if tasks[tid]["status"] == "claimed":
+                            tasks[tid]["status"] = "needed"
+        if error is not None:
+            raise error
 
     def _swarm_finish(self, goal: dict, reason: str = ""):
         if goal["status"] == "dead_end" and goal.get("gave_up"):
@@ -265,15 +324,13 @@ class StigmergyMixin:
         if goal["status"] == "done" and wrote_code and not ran and self.config.allow_python:
             self.state["draft"] += "\n\n---\nNot verified by running."
         self.state["draft"] += self._package_files()
-        if reason:
-            self._finish_best_effort(reason)
-        else:
-            self.state["status"] = "completed"
-            self.store.event("swarm_done", goal_status=goal["status"], verified=goal["verified"])
-        if self.state["status"] == "completed":
-            # In the event log, so every answer of the conversation stays in
-            # the transcript, not only the latest one.
-            self.store.event("swarm_result", round=self.state["round"], text=self.state["draft"])
+        accepted = goal["status"] == "done" and goal.get("verified") and not reason
+        self.state["status"] = "completed" if accepted else "partial"
+        if not accepted:
+            self.state["error"] = reason or goal.get("assessment") or "Goal was not accepted"
+            self.state["draft"] += "\n\n---\nPartial result: " + self.state["error"]
+        self.store.event("swarm_done", goal_status=goal["status"], verified=bool(accepted))
+        self.store.event("swarm_result", round=self.state["round"], text=self.state["draft"])
 
     def _package_files(self) -> str:
         """The product is the files, whatever the agent chose to say: list
@@ -309,15 +366,18 @@ class StigmergyMixin:
 
     # ---------------------------------------------------------------- work
     def _board_brief(self, task: dict) -> dict:
-        tasks = self._tasks()
+        # Other workers may publish a split while this worker builds context.
+        tasks = {tid: dict(value) for tid, value in list(self._tasks().items())}
         chain, parent = [], task.get("parent")
         while parent:
             chain.append(tasks[parent]["goal"][:500])
             parent = tasks[parent].get("parent")
         brief = {
+            "board": self._board_view(),
             "your_task": {"id": task["id"], "goal": task["goal"], "kind": task["kind"]},
             "goals_above": chain,
             "subtask_results": [{"id": c, "status": tasks[c]["status"], "result": tasks[c]["result"][:4000],
+                                 "total_chars": len(tasks[c]["result"]),
                                  "files": tasks[c]["files"], "verified": tasks[c]["verified"]}
                                 for c in task["children"]],
             "done_on_board": [{"id": t["id"], "goal": t["goal"][:200], "result": t["result"][:800],
@@ -338,16 +398,19 @@ class StigmergyMixin:
 
     def _swarm_work(self, task: dict):
         twin = self._tasks().get(task.get("twin") or "")
-        if twin and twin["status"] in ("done", "dead_end"):
-            task.update(status=twin["status"], result=twin["result"], files=twin["files"],
-                        verified=twin["verified"], reused=twin["id"])
-            self.store.event("task_reused", task=task["id"], twin=twin["id"], status=twin["status"])
+        if twin and self._reusable(twin):
+            self._reuse(task, twin)
             return
         task["status"] = "claimed"
-        task["attempts"] += 1
-        key = f"t:{task['id']}:{task['attempts']}"
+        key = task.get("active_key")
+        if not key:
+            task["attempts"] += 1
+            revision = self.state.get("requirements_revision", 0)
+            key = f"t:{task['id']}:{task['attempts']}" + (f":rev{revision}" if revision else "")
+            task["active_key"] = key
+        task["phase"] = "executing"
         self.store.event("task_claimed", task=task["id"], attempt=task["attempts"], work_kind=task["kind"])
-        avoid = self._poor_families(f"swarm-{task['kind']}") + task.get("tried_families", [])
+        avoid = self._poor_families(f"swarm-{task.get('work_kind') or task['kind']}") + task.get("tried_families", [])
         try:
             # Whoever is near tries first; the heavy load goes to the strong:
             # a first attempt may run on a mid-size model, a retry after a
@@ -357,17 +420,29 @@ class StigmergyMixin:
                                   avoid_families=avoid or None,
                                   tier_hint="M" if task["attempts"] == 1 else "L")
         except Exception as exc:  # noqa: BLE001
-            if type(exc).__name__ in _PASSTHROUGH:
+            if type(exc).__name__ in _PASSTHROUGH + ("ModelUnavailable",):
+                # No model answered: that says nothing about the task. The
+                # attempt stays open and the engine waits for models, then
+                # runs the same step again — an outage must not burn the
+                # task's attempts and mark it a dead end in seconds.
                 task["status"] = "needed"
                 raise
+            task.pop("active_key", None)
             return self._attempt_failed(task, f"{type(exc).__name__}: {str(exc)[:300]}")
         record = self.state["records"].get(key, {})
         if record.get("family"):
             task.setdefault("tried_families", []).append(record["family"])
         outcome = record.get("outcome") or {"kind": "final", "answer": answer}
         if str(answer).startswith("STUCK:"):
+            task.pop("active_key", None)
             return self._attempt_failed(task, answer)
-        getattr(self, f"_on_{outcome['kind']}")(task, outcome, key, record)
+        try:
+            getattr(self, f"_on_{outcome['kind']}")(task, outcome, key, record)
+        except Exception as exc:
+            if type(exc).__name__ in _PASSTHROUGH:
+                task["status"] = "needed"
+            raise
+        task.pop("active_key", None)
 
     def _attempt_failed(self, task: dict, why: str):
         task["notes"].append(f"attempt {task['attempts']} failed: {why}")
@@ -384,109 +459,125 @@ class StigmergyMixin:
         self.store.event("task_dead_end", task=task["id"], reason=reason[:400])
         self._note_kind(task, success=False)
 
-    def _ran_ok(self, record: dict) -> bool:
-        """The environment's word: did this attempt run code successfully?"""
-        history = record.get("history", [])
-        for i, item in enumerate(history):
-            action = item.get("action") or {}
-            if action.get("tool") == "run_python" and i + 1 < len(history):
-                try:
-                    if json.loads(history[i + 1].get("observation", "{}")).get("exit_code") == 0:
-                        return True
-                except (TypeError, ValueError):
-                    continue
-        return False
-
     # ------------------------------------------------------------ outcomes
     def _on_final(self, task, outcome, key, record):
-        files = self._artifacts_for(key)
+        # Preserve artifacts from earlier attempts as well as the latest one.
+        prefix = f"t:{task['id']}:"
+        files = sorted({f for k in list(self.state["records"]) if k.startswith(prefix)
+                        for f in self._artifacts_for(k)})
         answer = str(outcome.get("answer", ""))
-        if _looks_cut_off(answer) and task["attempts"] < MAX_ATTEMPTS:
-            # Half an answer is not an answer, whatever a checker would say.
-            task["notes"].append("Your answer was cut off or contained internal markers (like 【 or †). Give "
-                                 "the COMPLETE result as clean readable text.")
-            task["status"] = "needed"
-            self.store.event("answer_cut_off", task=task["id"])
-            return
-        if _looks_like_json(answer) and task["attempts"] < MAX_ATTEMPTS:
-            # A person reads the result: a JSON dump is not an answer.
-            task["notes"].append("Your answer was JSON. Give the result as readable text for a person, in the "
-                                 "language of the task (put code in files or code blocks).")
-            task["status"] = "needed"
-            self.store.event("answer_not_readable", task=task["id"])
-            return
-        wrote_code = any(f.endswith(".py") for f in files)
         kind = outcome.get("work_kind") or task["kind"]
         if kind in ("auto", None):
-            kind = "build" if wrote_code else "write"
-        verified = self._ran_ok(record)
-        if kind == "build" or wrote_code:
-            # The environment is the checker: code counts once it ran.
-            if self.config.allow_python and wrote_code and not verified and task["attempts"] < 2:
-                task["notes"].append("You wrote code but did not run it. Run it and its tests with run_python, "
-                                     "then finish with the real output.")
-                task["status"] = "needed"
-                self.store.event("task_unverified", task=task["id"])
-                return
-        elif kind in VERIFY_HOW:
+            kind = "build" if any(f.endswith(".py") for f in files) else "write"
+        # A child cannot downgrade its assigned evidence requirements. A
+        # research helper script must not turn research into a build task.
+        if task["kind"] in EVIDENCE_KINDS:
+            # Splitters label "download and extract the forecast" as build;
+            # an agent that found facts and wrote no code did research, and
+            # a build check (run the program) can never accept it. Research
+            # still needs evidence, so nothing escapes checking.
+            no_code = not any(f.endswith(".py") for f in files)
+            if task["kind"] == "build" and outcome.get("work_kind") == "research" and no_code:
+                kind = "research"
+            else:
+                kind = task["kind"]
+        elif kind == "write" and any(f.endswith(".py") for f in files):
+            kind = "build"
+        task.update(result=answer, files=files, work_kind=kind, phase="verifying")
+        self.budget.checkpoint()
+        problems = []
+        if _looks_cut_off(answer):
+            problems = ["The answer is cut off or contains internal citation markers"]
+        # JSON is a valid deliverable if explicitly requested; never ban it globally.
+        if task.get("unresolved_conflict"):
+            problems.append("Conflicting results have no evidence-backed majority")
+        if not problems:
             check = self._verify(task, kind, answer, files)
-            if check is not None:
-                ok, problems = check
-                if not ok:
-                    task["verify_fails"] = task.get("verify_fails", 0) + 1
-                    self.store.event("verify_failed", task=task["id"], work_kind=kind, problems=problems[:6])
-                    incomplete = any(w in " ".join(problems).lower() for w in
-                                     ("truncat", "incomplete", "cut off", "обрез", "не законч", "неполн"))
-                    if task["verify_fails"] < MAX_VERIFY_FAILS or (incomplete and task["attempts"] < MAX_ATTEMPTS):
-                        task["notes"].append("An independent checker found problems — fix them:\n- "
-                                             + "\n- ".join(problems[:8]))
-                        task["status"] = "needed"
-                        return
-                    answer += "\n\n---\nNot confirmed by verification:\n" + "\n".join("- " + p for p in problems[:8])
-                verified = ok
-        task.update(status="done", result=answer, files=files, verified=verified, work_kind=kind)
-        self.store.event("mark_done", task=task["id"], verified=verified, files=files, work_kind=kind)
-        self._post("fact", f"{task['id']} done{' (run ok)' if verified else ''}: {task['result'][:200]}", task["id"])
+            if check is None:
+                task.update(status="partial", verified=False, assessment="verification_unavailable")
+                self.store.event("verification_unavailable", task=task["id"])
+                return
+            ok, problems = check
+        else:
+            ok = False
+        if not ok:
+            task["verify_fails"] = task.get("verify_fails", 0) + 1
+            self.store.event("verify_failed", task=task["id"], work_kind=kind, problems=problems[:8])
+            if task["attempts"] < MAX_ATTEMPTS:
+                task["notes"].append("Fix the independent review findings:\n- " + "\n- ".join(problems[:8]))
+                task["status"] = "needed"
+                return
+            task.update(status="partial", verified=False, assessment="rejected",
+                        result=answer + "\n\nNot confirmed by verification:\n" + "\n".join(problems))
+            self._note_kind(task, success=False)
+            return
+        task.update(status="done", verified=True, assessment="accepted", verified_at=time.time(),
+                    artifact_hashes=file_hashes(self.store.workspace, files), phase="finished")
+        self.store.event("mark_done", task=task["id"], verified=True, files=files, work_kind=kind)
+        self._post("fact", f"{task['id']} accepted: {answer[:200]}", task["id"])
         self._note_kind(task, success=True)
 
     def _verify(self, task: dict, kind: str, answer: str, files: list[str]):
-        """A second agent, on another model, checks the result with outside
-        evidence. Returns (ok, problems), or None when no checker could be
-        reached — a missing checker does not block the work."""
         context = json.dumps({"task": task["goal"], "goals_above": self._board_brief(task)["goals_above"],
-                              "result_to_check": answer[:12000], "files": files}, ensure_ascii=False)
-        text = ""
+                              "requirements": self.state.get("corrections", []),
+                              "subtask_results": self._board_brief(task)["subtask_results"],
+                              "result_to_check": answer, "files": files}, ensure_ascii=False)
+        retry_note = ""
         for round_no in (1, 2):
-            key = f"v:{task['id']}:{task['attempts']}" + ("" if round_no == 1 else "#2")
-            instruction = VERIFY_RULES.format(how=VERIFY_HOW[kind])
-            if round_no == 2:
-                instruction += ("\nYour previous verdict was thrown away: you gathered no evidence. Open the "
-                                "sources / compute the numbers with your tools this time.")
+            revision = self.state.get("requirements_revision", 0)
+            key = f"v:{task['id']}:{task['attempts']}" + (f":rev{revision}" if revision else "")
+            key += "" if round_no == 1 else "#2"
+            instruction = VERIFY_RULES.format(how=VERIFY_HOW.get(kind, VERIFY_HOW["check"])) + retry_note
             try:
                 verdict = self._worker("independent checker", instruction, context, key, read_only=True,
                                        avoid_families=task.get("tried_families") or None,
                                        max_failures=1, tier_hint="M")
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if type(exc).__name__ in _PASSTHROUGH:
                     raise
                 self.store.event("verify_unavailable", task=task["id"], error=str(exc)[:200])
                 return None
             text = str(verdict).strip()
-            used_tools = any((h.get("action") or {}).get("kind") == "tool"
-                             for h in self.state["records"].get(key, {}).get("history", []))
-            if used_tools or kind not in EVIDENCE_KINDS:
-                break
-            # A verdict on facts or numbers without evidence is not evidence.
-            self.store.event("verdict_without_evidence", task=task["id"], round=round_no)
-        else:
-            self.store.event("verify_unavailable", task=task["id"], error="checker gathered no evidence")
-            return None
-        if text.upper().startswith("VERIFIED"):
+            record = self.state["records"].get(key, {})
+            if text.startswith("STUCK:"):
+                # The checker got stuck, which says nothing about the work:
+                # it is not a rejection. Another checker tries; if that one
+                # gets stuck too, verification is unavailable.
+                self.store.event("checker_stuck", task=task["id"], round=round_no, reason=text[:300])
+                if round_no == 2:
+                    self.store.event("verify_unavailable", task=task["id"], error=text[:200])
+                    return None
+                retry_note = ("\nA previous checker got stuck repeating steps that brought nothing new. "
+                              "Gather the evidence you need directly and finish with a verdict.")
+                continue
+            if not re.match(r"^VERIFIED(?:\s|:|$)", text, re.I):
+                body = text.split(":", 1)[1] if text.upper().startswith("PROBLEMS:") else text
+                problems = [line.strip(" -•\t") for line in body.splitlines() if line.strip()]
+                if problems:
+                    return False, problems
+                # PROBLEMS with none named is a checker that failed to finish,
+                # not a finding about the work: it must not send good work
+                # back for rework. Another checker tries, as for a stuck one.
+                self.store.event("checker_no_verdict", task=task["id"], round=round_no)
+                if round_no == 2:
+                    self.store.event("verify_unavailable", task=task["id"], error="no verdict")
+                    return None
+                retry_note = ("\nA previous checker gave no verdict. Finish with VERIFIED, or PROBLEMS: "
+                              "followed by each concrete problem on its own line.")
+                continue
+            checked_kind = (record.get("outcome") or {}).get("work_kind")
+            required_kind = kind if kind in EVIDENCE_KINDS else checked_kind or kind
+            errors = evidence_errors(record, required_kind, answer, self.store.workspace, files) if required_kind in EVIDENCE_KINDS else []
+            if errors:
+                self.store.event("verdict_without_evidence", task=task["id"], round=round_no, problems=errors)
+                if round_no == 2:
+                    return False, errors
+                retry_note = "\nPrevious acceptance lacked valid evidence. Gather it and supply checked_claims."
+                continue
+            task["verification_record"] = key
             self.store.event("verified", task=task["id"], work_kind=kind)
             return True, []
-        body = text.split(":", 1)[1] if text.upper().startswith("PROBLEMS") else text
-        problems = [line.strip(" -•\t") for line in body.splitlines() if line.strip(" -•\t")]
-        return False, problems or [text[:300]]
+        return None
 
     def _on_dead_end(self, task, outcome, key, record):
         """One ant's alarm does not stop the colony: a dead end is only a
@@ -505,54 +596,70 @@ class StigmergyMixin:
         self.store.event("dead_end_suspected", task=task["id"], reason=reason[:400])
 
     def _on_split(self, task, outcome, key, record):
-        subtasks = outcome.get("subtasks") or []
-        if task["attempts"] < 2:
-            # An ant recruits only after it failed to carry the load alone.
-            # First attempt: do it yourself; what you made stays on disk.
-            task["notes"].append("You split on your first attempt. Do the task yourself first; you may split "
-                                 "only if an attempt shows it is really too big for one agent. Files you "
-                                 "already wrote: " + ", ".join(self._artifacts_for(key)[:10]))
-            task["status"] = "needed"
-            self.store.event("split_refused", task=task["id"], reason="first attempt")
-            return
+        # Validate the whole proposed graph before touching the shared board.
+        try:
+            action = Action.model_validate(outcome)
+        except ValueError as exc:
+            return self._attempt_failed(task, f"Invalid split: {exc}")
         if task["depth"] >= MAX_DEPTH:
-            task["notes"].append(f"Do not split further (depth {MAX_DEPTH} reached): do the task yourself.")
-            task["status"] = "needed"
-            return
+            return self._attempt_failed(task, f"Depth {MAX_DEPTH} reached; finish this task without splitting")
+        if task["children"]:
+            return self._attempt_failed(task, "Already split: integrate or repair existing subtasks")
         tasks = self._tasks()
-        ids = {}
-        for spec in subtasks[:6]:
-            tid = f"{task['id']}.{spec['id']}"[:120]
-            ids[spec["id"]] = tid
-        for spec in subtasks[:6]:
-            deps = [ids.get(d, d) for d in spec.get("depends_on", [])]
-            if ids[spec["id"]] not in tasks:
-                self._new_task(ids[spec["id"]], spec["goal"], spec.get("kind", "build"), parent=task["id"],
-                               depends_on=deps, depth=task["depth"] + 1)
-            task["children"].append(ids[spec["id"]])
-        task["status"] = "waiting"
+        ids = {spec.id: f"{task['id']}.{spec.id}" for spec in action.subtasks}
+        with self.budget.lock:
+            if self.config.max_tasks is not None and len(tasks) + len(ids) > self.config.max_tasks:
+                return self._attempt_failed(task, "Task count budget would be exceeded")
+            if any(tid in tasks for tid in ids.values()):
+                return self._attempt_failed(task, "Subtask ID already exists")
+            for spec in action.subtasks:
+                self._new_task(ids[spec.id], spec.goal, spec.kind, parent=task["id"],
+                               depends_on=[ids[d] for d in spec.depends_on], depth=task["depth"] + 1)
+            task["children"] = list(ids.values())
+            task["status"] = "waiting"
+            self.budget.checkpoint()
         self.store.event("task_split", task=task["id"], children=task["children"])
 
     def _on_conflict(self, task, outcome, key, record):
-        """Bees choose by quorum only when there are rival options."""
         tasks = self._tasks()
         a, b = (outcome.get("between") or [None, None])[:2]
-        if a not in tasks or b not in tasks:
-            task["notes"].append("conflict named unknown subtasks; integrate or report instead")
-            task["status"] = "needed"
-            return
-        brief = {"question": outcome.get("answer", ""), a: tasks[a]["result"][:4000], b: tasks[b]["result"][:4000],
+        if a == b or any(tid not in task["children"] for tid in (a, b)):
+            return self._attempt_failed(task, "Conflict must name two different direct subtasks")
+        brief = {"question": outcome.get("answer", ""), a: tasks[a]["result"], b: tasks[b]["result"],
                  "files": {a: tasks[a]["files"], b: tasks[b]["files"]}}
-        votes = self._collective(f"quorum:{task['id']}", "Two results contradict. Check independently (read "
-                                 f"files, run code if useful) which is right. winner = {a} or {b}.",
-                                 json.dumps(brief, ensure_ascii=False), QuorumVote, width=QUORUM)
-        tally = [v.winner for v, _ in votes if v.winner in (a, b)]
-        winner = max((a, b), key=tally.count) if tally else a
-        loser = b if winner == a else a
-        self.store.event("quorum", task=task["id"], between=[a, b], votes=tally, winner=winner)
-        self._mark_dead(tasks[loser], f"lost the quorum to {winner}: "
-                        + "; ".join(v.why for v, _ in votes if v.winner == winner)[:300])
-        task["notes"].append(f"Quorum: {winner} is right, {loser} is wrong. Integrate with that.")
+        heard, votes = [], []
+        for n in range(QUORUM):
+            vote_key = f"q:{task['id']}:{task['attempts']}:{n + 1}"
+            try:
+                self._worker("conflict checker", "Independently investigate this conflict using tools. "
+                             "Finish with kind=final, winner equal to one task ID (or null if unresolved), "
+                             "answer explaining why, and checked_claims with observation_id and exact excerpt. "
+                             "Do not choose without evidence.", json.dumps(brief, ensure_ascii=False),
+                             vote_key, read_only=True, avoid_families=heard or None, max_failures=1)
+            except Exception as exc:
+                if type(exc).__name__ in _PASSTHROUGH:
+                    raise
+                continue
+            vote_record = self.state["records"].get(vote_key, {})
+            family = vote_record.get("family")
+            vote = vote_record.get("outcome", {})
+            winner = vote.get("winner")
+            if not family or family in heard or winner not in (a, b):
+                continue
+            heard.append(family)
+            kind = tasks[winner].get("work_kind") or tasks[winner]["kind"]
+            if not evidence_errors(vote_record, kind, tasks[winner]["result"],
+                                   self.store.workspace, tasks[winner]["files"]):
+                votes.append(winner)
+        winner = next((tid for tid in (a, b) if votes.count(tid) >= 2), None)
+        self.store.event("quorum", task=task["id"], between=[a, b], votes=votes, winner=winner)
+        if winner is None:
+            task["unresolved_conflict"] = True
+            return self._attempt_failed(task, "No evidence-backed majority; keep both alternatives unresolved")
+        # A minority finding is evidence to retain, not an impossible task.
+        task.pop("unresolved_conflict", None)
+        task.setdefault("resolutions", []).append({"between": [a, b], "winner": winner})
+        task["notes"].append(f"Evidence-backed majority supports {winner}; explain the disagreement when integrating.")
         task["status"] = "needed"
 
     # --------------------------------------------------------------- memory
@@ -561,9 +668,9 @@ class StigmergyMixin:
         makes it asked first (or last) for that kind next time."""
         family = (task.get("tried_families") or [None])[-1]
         if family:
-            stats = self.state.setdefault("kind_stats", {}).setdefault(f"swarm-{task['kind']}", {})
+            stats = self.state.setdefault("kind_stats", {}).setdefault(f"swarm-{task.get('work_kind') or task['kind']}", {})
             entry = stats.setdefault(family, {"ok": 0, "fail": 0})
             entry["ok" if success else "fail"] += 1
-            used = self.state.setdefault("families_used", {}).setdefault(f"swarm-{task['kind']}", [])
+            used = self.state.setdefault("families_used", {}).setdefault(f"swarm-{task.get('work_kind') or task['kind']}", [])
             if family not in used:
                 used.append(family)

@@ -59,7 +59,7 @@ def test_phase_c_launchd_plist_structure():
 
 
 def test_phase_e_local_pool_narrowing():
-    """Verify config/providers.yaml has exactly 1 local provider (Ollama) and 1 local Qwen model."""
+    """Verify config/providers.yaml has exactly 1 local provider (Ollama) and 1 local model."""
     with open("config/providers.yaml", "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
 
@@ -72,7 +72,6 @@ def test_phase_e_local_pool_narrowing():
     # Total local models count across local providers
     local_models = [m for p in local_providers for m in p.get("models", [])]
     assert len(local_models) == 1
-    assert "qwen" in local_models[0]["id"].lower()
 
 
 @pytest.mark.asyncio

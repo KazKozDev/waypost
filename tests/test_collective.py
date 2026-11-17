@@ -597,6 +597,19 @@ def test_cli_run_starts_with_collective_defaults(tmp_path, monkeypatch):
     assert code == 0
     assert seen["config"].concurrency == 3
     assert seen["config"].collective_width == 3 and seen["config"].review_panel
+    # No flag: the config default, not a CLI-only number that drifts from it.
+    assert seen["config"].max_tokens == cli.SwarmConfig.model_fields["max_tokens"].default
+
+
+def test_default_output_reservation_leaves_small_tpm_providers_eligible():
+    """The router reserves prompt + max_tokens against tokens per minute.
+    With a 4096 default, every swarm prompt over ~1.9k tokens shut Groq
+    (6000 TPM) out of the ladder; a live run then got 503 'no available
+    candidates' while Groq had ~1000 requests left for the day."""
+    from waypost.swarm.models import SwarmConfig
+
+    typical_prompt = 3300  # median swarm prompt measured over 1950 live calls
+    assert typical_prompt + SwarmConfig().max_tokens <= 6000
 
 
 def test_outage_before_synthesis_still_hands_over_the_specialists_work(tmp_path):
@@ -615,6 +628,16 @@ def test_ollama_losing_its_model_switches_instead_of_stopping():
     assert classify_error(400, '{"error":{"message":"model is required"}}').verdict is Verdict.SWITCH
     assert classify_error(400, '{"error":"model \'qwen3.8:27b-mlx\' not found"}').verdict is Verdict.SWITCH
     assert classify_error(400, '{"error":"bad field"}').verdict is Verdict.FATAL
+
+
+def test_a_model_failing_to_produce_json_hands_the_request_to_the_next_one():
+    # Groq json mode: the model wrote invalid JSON. The request was fine, so
+    # the ladder must go on rather than return a 400 to the caller.
+    from waypost.providers.openai_compat import Verdict, classify_error
+    body = ('{"error":{"message":"Failed to generate JSON. Please adjust your prompt. '
+            'See \'failed_generation\' for more details.","type":"invalid_request_error",'
+            '"code":"json_validate_failed"}}')
+    assert classify_error(400, body).verdict is Verdict.SWITCH
 
 
 def test_new_family_local_model_beats_repeating_an_old_cloud_family(tmp_path):

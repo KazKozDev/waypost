@@ -25,7 +25,7 @@ from typing import Any
 
 import httpx
 
-from .providers.openai_compat import OpenAICompatAdapter, ProviderError
+from .providers.openai_compat import OpenAICompatAdapter, ProviderError, Verdict
 from .registry import Offering, Registry
 from .schemas import Capability, ChatMessage, ChatRequest
 
@@ -37,9 +37,14 @@ CANARY = ChatRequest(
     temperature=0.0,
 )
 
+# Capability canaries leave room for reasoning: a reasoning model (gpt-oss)
+# spends its first tokens thinking, and with 32 it never reached the JSON,
+# so Groq failed it and the probe took a working capability away.
+CAPABILITY_CANARY_TOKENS = 256
+
 TOOL_CANARY = ChatRequest(
     messages=[ChatMessage(role="user", content="What is the weather in Barcelona?")],
-    max_tokens=64,
+    max_tokens=CAPABILITY_CANARY_TOKENS,
     temperature=0.0,
     tools=[
         {
@@ -61,7 +66,7 @@ JSON_CANARY = ChatRequest(
     messages=[
         ChatMessage(role="user", content='Return JSON {"ok": true} and nothing else')
     ],
-    max_tokens=32,
+    max_tokens=CAPABILITY_CANARY_TOKENS,
     temperature=0.0,
     response_format={"type": "json_object"},
 )
@@ -160,6 +165,15 @@ async def probe_one(
         try:
             await adapter.complete(o, canary, timeout)
             result[name] = True
+        except ProviderError as exc:
+            if exc.status == 429 or exc.verdict is Verdict.RETRY:
+                # Refused to serve, not unable to: the canaries come in a
+                # burst, and Mistral's ~1 rps free tier answered the third
+                # with 429 — which removed JSON from every Mistral model
+                # and shut them out of all JSON traffic. Unknown, so the
+                # declaration stands until a canary actually gets through.
+                continue
+            result[name] = False  # declared ≠ working
         except Exception:  # noqa: BLE001
             result[name] = False  # declared ≠ working
     return result

@@ -62,6 +62,7 @@ class Cost(str, Enum):
 class Source(str, Enum):
     BILLED = "billed"  # a bill in the provider response
     API = "api"  # prices from GET /models
+    PLAN = "plan"  # list prices, but the key's stated limits are the free plan's
     ID = "id"  # a :free suffix
     MANIFEST = "manifest"  # declared in the manifest
     UNKNOWN = "unknown"  # declared nowhere
@@ -70,6 +71,7 @@ class Source(str, Enum):
 _STRENGTH = {
     Source.BILLED: 4,
     Source.API: 3,
+    Source.PLAN: 3,
     Source.ID: 2,
     Source.MANIFEST: 1,
     Source.UNKNOWN: 0,

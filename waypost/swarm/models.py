@@ -14,15 +14,19 @@ class SwarmConfig(StrictModel):
     model: str = "auto"
     privacy: Literal["normal", "strict"] = "normal"
     concurrency: int = Field(default=2, ge=1, le=16)
-    max_tasks: int | None = Field(default=None, ge=1)
+    max_tasks: int | None = Field(default=64, ge=1)
     max_rounds: int | None = Field(default=None, ge=1)
-    max_steps: int | None = Field(default=None, ge=1)
-    max_calls: int | None = Field(default=None, ge=1)
-    max_tokens: int = Field(default=4096, ge=256, le=32768)
+    max_steps: int | None = Field(default=40, ge=1)
+    max_calls: int | None = Field(default=200, ge=1)
+    # The router reserves prompt + max_tokens against a provider's tokens-per-
+    # minute limit, so a large default shuts out providers with a small TPM
+    # (Groq: 6000) for every swarm prompt. Swarm answers are short (p50 ~300,
+    # p90 ~1400 tokens); a cut-off answer is retried with double the room.
+    max_tokens: int = Field(default=1536, ge=256, le=32768)
     request_timeout: float = Field(default=1500, gt=0)
-    max_seconds: float | None = Field(default=None, gt=0)
+    max_seconds: float | None = Field(default=1800, gt=0)
     # On by default: a swarm that cannot run its code can only claim it works.
-    # NOT a sandbox — code runs as the user (see tools.py).
+    # Execution requires the OS sandbox (see tools.py).
     allow_python: bool = True
     # Internet for that code (never localhost). On at the user's request.
     allow_network: bool = True
@@ -81,6 +85,16 @@ class SubtaskSpec(StrictModel):
     depends_on: list[str] = Field(default_factory=list)
 
 
+class EvidenceReference(StrictModel):
+    observation_id: str = Field(min_length=1)
+    excerpt: str = Field(min_length=1, max_length=2000)
+
+
+class CheckedClaim(StrictModel):
+    claim: str = Field(min_length=1)
+    evidence: list[EvidenceReference] = Field(min_length=1)
+
+
 class Action(StrictModel):
     """One agent step. tool/final everywhere; the stigmergic swarm also lets
     an agent split its task, mark it a dead end, or flag a conflict between
@@ -93,6 +107,31 @@ class Action(StrictModel):
     between: list[str] = Field(default_factory=list)
     # On final: what kind of work this was, so it is checked the right way.
     work_kind: Literal["build", "research", "analyze", "write", "decide", "check"] | None = None
+    # Checker conclusions must link back to observations, not invented sources.
+    checked_claims: list[CheckedClaim] = Field(default_factory=list)
+    winner: str | None = None
+    working_summary: str | None = Field(default=None, max_length=6000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def lenient_shape(cls, data):
+        """Common slips of small models, fixed instead of a repair round
+        trip: {"tool": "x", "arguments": ...} without kind, and the tool name
+        nested in arguments ({"kind": "tool", "arguments": {"tool": "x", ...}})."""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        args = data.get("arguments")
+        if not data.get("tool") and isinstance(args, dict):
+            name = args.get("tool") or args.get("name")
+            if isinstance(name, str) and name:
+                inner = args.get("arguments")
+                data["tool"] = name
+                data["arguments"] = inner if isinstance(inner, dict) else {
+                    k: v for k, v in args.items() if k not in ("tool", "name")}
+        if "kind" not in data and data.get("tool"):
+            data["kind"] = "tool"
+        return data
 
     @model_validator(mode="after")
     def valid_action(self):
@@ -102,6 +141,18 @@ class Action(StrictModel):
             raise ValueError(f"{self.kind} action requires a nonempty answer")
         if self.kind == "split" and not (2 <= len(self.subtasks) <= 6):
             raise ValueError("split requires 2 to 6 subtasks")
+        if self.kind == "split":
+            ids = {t.id for t in self.subtasks}
+            if len(ids) != len(self.subtasks):
+                raise ValueError("subtask IDs must be unique")
+            if any(not set(t.depends_on) <= ids for t in self.subtasks):
+                raise ValueError("subtask dependencies must name siblings in this split")
+            done = set()
+            while len(done) < len(ids):
+                ready = {t.id for t in self.subtasks if t.id not in done and set(t.depends_on) <= done}
+                if not ready:
+                    raise ValueError("subtask dependency graph contains a cycle")
+                done |= ready
         if self.kind == "conflict" and len(self.between) != 2:
             raise ValueError("conflict names exactly two task ids in between")
         return self

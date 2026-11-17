@@ -45,12 +45,12 @@ providers:
     concurrency: 1
     prompt_cache: auto
     models:
-      - id: qwen3.8:27b-mlx
+      - id: qwen3.6:35b-mlx
         tier: L
         ctx_window: 131072
         max_output: 8192
         caps: [tools, json, stream]
-        quality_score: 0.82
+        quality_score: 0.8
         ttft_p50_ms: 800
         weight: 1.0
 
@@ -76,46 +76,24 @@ providers:
         caps: [tools, json, vision, stream]
         quality_score: 0.82
         ttft_p50_ms: 2400
-      - id: minimax/minimax-m3:free
-        tier: L
-        ctx_window: 1048576
-        caps: [tools, json, vision, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2600
-      - id: nvidia/nemotron-3-super-120b-a12b:free
-        tier: L
-        ctx_window: 262144
-        caps: [tools, json, stream]
-        quality_score: 0.83
-        ttft_p50_ms: 2500
-      - id: z-ai/glm-5.2:free
-        tier: L
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.85
-        ttft_p50_ms: 2300
-      - id: liquid/lfm-2.5-2.6b:free
-        tier: S
-        ctx_window: 65536
-        caps: [tools, json, stream]
-        quality_score: 0.50
-        ttft_p50_ms: 1200
-      - id: thinkingmachines/inkling:free
-        tier: L
-        ctx_window: 1048576
-        caps: [tools, vision, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 2800
 
   # ----------------------------------------------------------------- Groq
-  # LPU chips: the lowest TTFT. 30 RPM / 14.4k RPD. Checked 2026-09-28:
-  # kimi-k2-instruct and compound(-mini) are gone from this key (404).
+  # LPU chips: the lowest TTFT. Checked 2026-09-28: kimi-k2-instruct and
+  # compound(-mini) are gone from this key (404). Free plan, checked
+  # 2026-11-17 from x-ratelimit-limit-* headers (requests = per DAY,
+  # tokens = per MINUTE): 1000 RPD / 8000 TPM; allam-2-7b 7000 / 6000.
+  # The Developer plan (500K RPD / 250K TPM) is paid per token.
   - name: groq
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
     trains_on_data: true
     free: true
-    limits: { rpm: 30, rpd: 1000, tpm: 6000 }
+    # /models publishes the Developer plan's per-token prices to every key.
+    # A free-plan key is never billed, so those models count as free only
+    # while the key's stated limits are within the ones below (the free
+    # plan); stated Developer limits (500K RPD / 250K TPM) make them paid.
+    list_prices: true
+    limits: { rpm: 30, rpd: 1000, tpm: 8000 }
     models:
       - id: openai/gpt-oss-120b
         tier: L
@@ -132,13 +110,6 @@ providers:
         caps: [tools, json, stream]
         quality_score: 0.80
         ttft_p50_ms: 300
-      - id: qwen/qwen3.6-27b
-        tier: M
-        ctx_window: 131072
-        max_output: 16384
-        caps: [tools, json, stream]
-        quality_score: 0.76
-        ttft_p50_ms: 300
       - id: openai/gpt-oss-20b
         tier: M
         ctx_window: 131072
@@ -150,6 +121,7 @@ providers:
         tier: S
         ctx_window: 4096
         caps: [json, stream]
+        limits: { rpd: 7000, tpm: 6000 }
         quality_score: 0.45
         ttft_p50_ms: 150
 
@@ -168,18 +140,6 @@ providers:
         caps: [tools, stream]
         quality_score: 0.86
         ttft_p50_ms: 1400
-      - id: nvidia/nemotron-3-super-120b-a12b
-        tier: L
-        ctx_window: 262144
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 1500
-      - id: nvidia/nemotron-3-nano-30b-a3b
-        tier: M
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.70
-        ttft_p50_ms: 400
 
   # -------------------------------------------------------------- Cerebras
   # Removed 2026-09-28: nothing on this key answers for free — gpt-oss-120b
@@ -276,53 +236,6 @@ providers:
         quality: { chat: 0.75, extraction: 0.74, code: 0.66, reasoning: 0.70 }
         ttft_p50_ms: 1100
 
-  # -------------------------------------------------------------- Ollama
-  # Cloud Ollama hosting (ollama.com). Pinned to the models the free tier
-  # actually serves (checked 2026-09-28: the other 11 in the catalog answer
-  # 402 "not included in your free usage"). discover: false keeps the rest
-  # of the catalog out — it churns (410 retired, 402 paid) and every stray
-  # entry cost a rung of the ladder. 'cloud/' is Waypost's marker; the wire
-  # id drops it. Caps are checked by the probe, which strips what fails.
-  - name: ollama
-    base_url: https://ollama.com/v1
-    api_key_env: OLLAMA_API_KEY
-    trains_on_data: false
-    free: true
-    discover: false
-    models:
-      - id: cloud/gpt-oss:120b
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 1900
-      - id: cloud/nemotron-3-super
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 2500
-      - id: cloud/nemotron-3-ultra
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 5000
-      - id: cloud/gemma4:31b
-        tier: M
-        ctx_window: 262144
-        caps: [tools, json, vision, stream]
-        quality_score: 0.80
-        ttft_p50_ms: 1500
-      - id: cloud/gpt-oss:20b
-        tier: M
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.70
-        ttft_p50_ms: 1200
-      - id: cloud/nemotron-3-nano:30b
-        tier: M
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.70
-        ttft_p50_ms: 1200
+  # -------------------------------------------------------- Ollama Cloud
+  # Removed 2026-11-16: five configured models returned 402 on this key;
+  # Nemotron 3 Nano returned 410. The local Ollama fallback above is separate.

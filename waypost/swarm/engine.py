@@ -30,6 +30,8 @@ Return ONLY a JSON object matching the supplied schema, without markdown fences.
 """
 
 
+READ_ONLY_TOOLS = {"read_file", "list_files", "run_python", "run_artifact", "web_search", "fetch_url", "read_observation", "read_task_result"}
+
 # Loop fuse. Past these the swarm stops repairing and delivers what it has,
 # with the open review findings attached — it never waits on the user.
 AUTONOMOUS_REPLANS = 4
@@ -97,7 +99,7 @@ def _compact_history(history: list) -> list:
     compact = []
     for index, item in enumerate(history):
         if index == last_observation:
-            compact.append({"observation": clip(item["observation"], LATEST_OBSERVATION_LIMIT)})
+            compact.append({**item, "observation": clip(item["observation"], LATEST_OBSERVATION_LIMIT)})
             continue
         if "action" in item:
             action = dict(item["action"])
@@ -107,7 +109,7 @@ def _compact_history(history: list) -> list:
                 action["answer"] = clip(action["answer"])
             compact.append({"action": action})
         elif "observation" in item:
-            compact.append({"observation": clip(item["observation"])})
+            compact.append({**item, "observation": clip(item["observation"])})
         else:
             compact.append(item)
     return compact
@@ -166,6 +168,10 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
     def _run(self, task, resume, acknowledge, base_url=None):
         if resume:
             self.state = self.store.load()
+            # Recovery is per process, not a persistent property of the run.
+            if self.state.get("config", {}).get("engine") == "swarm":
+                self.state.pop("swarm_recovered", None)
+                self.state["swarm_stale"] = 0
             # A run saved before v2 was started by the fixed phases; resuming
             # it under the coordinator would strand its phase state.
             self.state["config"].setdefault("engine", "pipeline")
@@ -183,6 +189,19 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 saved = saved.model_copy(update={"request_timeout": floor})
                 self.state["config"] = saved.model_dump()
             self.config = saved
+            if saved.engine == "swarm" and self.state.get("swarm_schema_version", 0) < 2:
+                for tid, old_task in self.state.get("tasks", {}).items():
+                    if old_task["status"] == "done":
+                        old_task.update(status="partial", verified=False, assessment="legacy_unverified")
+                    if old_task["status"] == "claimed" and not old_task.get("active_key"):
+                        old_key = f"t:{tid}:{old_task.get('attempts', 1)}"
+                        if old_key in self.state.get("records", {}):
+                            old_task["active_key"] = old_key
+                self.state["kind_stats"] = {}
+                if self.state["status"] == "completed":
+                    self.state["status"] = "partial"
+                self.state["swarm_schema_version"] = 2
+                self.store.event("swarm_checkpoint_migrated", version=2)
             self.store.update_control(interrupt=False)
             if self.state["status"] == "completed" and not self.store.control().get("messages"):
                 return self.state
@@ -204,6 +223,8 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                           "elapsed_seconds": 0, "records": {}, "reviews": [], "draft": "",
                           "messages": [], "monitor": [], "monitor_guidance": ""}
         self.state.setdefault("board", [])
+        if self.config.engine == "swarm":
+            self.state["swarm_schema_version"] = 2
         self.budget = Budget(self.config, self.state, self.store)
         self.state["status"] = "running"
         self.state.pop("error", None)
@@ -251,7 +272,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                 self.state["phase"] = "plan"
                                 self.state["monitor_guidance"] = str(exc)
                                 self.store.event("replan", reason=str(exc), round=self.state["round"])
-                if self.state["status"] in {"completed", "needs_attention", "failed"}:
+                if self.state["status"] in {"completed", "partial", "needs_attention", "failed"}:
                     break
                 self.budget.checkpoint()
         except BudgetExceeded as exc:
@@ -588,7 +609,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         if findings:
             note += "\nNot confirmed by verification:\n" + "\n".join("- " + f for f in findings[:12])
         self.state["draft"] = (self.state.get("draft") or "") + note
-        self.state["status"] = "completed"
+        self.state["status"] = "partial" if self.config.engine == "swarm" else "completed"
         self.store.event("autonomous_finish", reason=reason, findings=findings[:12])
 
     def _post(self, kind: str, text: str, author: str) -> int | None:
@@ -680,7 +701,9 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         failed: dict[str, int] = {}
         if base.startswith("swarm-"):
             # The swarm keeps a per-family record for each kind of work.
-            for item in self._memory() + [{"kind_stats": self.state.get("kind_stats", {})}]:
+            for item in self._memory() + [{"kind_stats": self.state.get("kind_stats", {}), "verification_version": 2}]:
+                if item.get("verification_version") != 2:
+                    continue
                 for family, entry in (item.get("kind_stats") or {}).get(base, {}).items():
                     passed[family] = passed.get(family, 0) + entry.get("ok", 0)
                     failed[family] = failed.get(family, 0) + entry.get("fail", 0)
@@ -695,7 +718,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         """One lesson per finished run: what was tried, what failed, which
         families held which role. Written once per terminal outcome."""
         status = self.state.get("status")
-        if not self.config.memory or status not in {"completed", "failed", "budget_exhausted"}:
+        if not self.config.memory or status not in {"completed", "partial", "failed", "budget_exhausted"}:
             return
         mark = f"{status}:{self.state.get('round')}"
         if self.state.get("memory_written") == mark:
@@ -711,8 +734,10 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                   "families_used": self.state.get("families_used", {}),
                   "kind_stats": self.state.get("kind_stats", {})}
         if self.config.engine == "swarm":
+            lesson["verification_version"] = 2
             goal = self.state.get("tasks", {}).get(self.state.get("goal_id", "goal"), {})
-            lesson["passed"] = goal.get("status") == "done" and status == "completed"
+            lesson["passed"] = (goal.get("status") == "done" and goal.get("verified") is True
+                                and goal.get("assessment") == "accepted" and status == "completed")
         try:
             with self._memory_path().open("a") as handle:
                 handle.write(json.dumps(lesson, ensure_ascii=False) + "\n")
@@ -976,8 +1001,19 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             if record["status"] == "done":
                 return record["answer"]
         tools = WorkspaceTools(self.store.workspace, "artifacts/" + key.replace(":", "/"),
-                               self.config.allow_python, self.config.allow_network)
-        system_instruction = f"Your specialty: {role}.\n" + instruction + "\nTOOLS:\n" + tools.describe(read_only) + "\nUse kind=tool to act or kind=final with answer when finished."
+                               self.config.allow_python, self.config.allow_network, read_only=read_only)
+        # Models guess the year from their training data: a checker threw out
+        # sources dated 2026 as "future-dated, hallucinated" on a 2026 run.
+        today = datetime.now(timezone.utc).date().isoformat()
+        system_instruction = f"Today is {today}.\nYour specialty: {role}.\n" + instruction + "\nTOOLS:\n" + tools.describe(read_only) + "\nUse kind=tool to act or kind=final with answer when finished."
+        system_instruction += ("\nEvery observation has an observation_id. Use read_observation with "
+                               "{observation_id, offset} to retrieve earlier evidence. Keep working_summary "
+                               "updated with findings, source IDs, constraints and open questions; it persists "
+                               "when older history leaves the context window.")
+        if self.config.engine == "swarm":
+            system_instruction += ("\nUse read_task_result with {task_id, offset} to read the full result of "
+                                   "a task whose board summary is truncated. Task status and verification "
+                                   "must be respected; partial results are not accepted facts.")
         system_instruction += ("\nTo inspect a dependency artifact, call read_file with its exact "
                                "workspace-relative path from dependency_artifacts. "
                                "Do not recreate a file just to inspect it.")
@@ -992,15 +1028,23 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                    "run_python before you finish, and report the actual output.")
         if read_only:
             system_instruction += ("\nDo not modify deliverables: only read_file, list_files, run_python "
-                                   "(to check) and board_post are allowed.")
+                                   "(to check), web_search, fetch_url and board_post are allowed.")
         while self.config.max_steps is None or record["steps"] < self.config.max_steps:
             self.budget.check()
             history = json.dumps(_compact_history(record["history"][-8:]), ensure_ascii=False)
+            live = {"board": self._board_view(), "working_summary": record.get("working_summary", ""),
+                    "evidence_index": record.get("evidence_index", [])[-100:]}
+            worker_context = context
+            if self.config.engine == "swarm" and key.startswith("t:"):
+                task = self.state.get("tasks", {}).get(key.split(":")[1])
+                if task:
+                    worker_context = json.dumps(self._board_brief(task), ensure_ascii=False)
             # One head per agent: the model that has been doing this attempt
             # is asked first again, while it is alive.
             meta: dict = {}
             action, family = self._structured_answer(key, system_instruction,
-                                                     context + "\nOBSERVATIONS:\n" + history, Action,
+                                                     worker_context + "\nOBSERVATIONS:\n" + history
+                                                     + "\nLIVE_STATE:\n" + json.dumps(live, ensure_ascii=False), Action,
                                                      avoid_families=avoid_families,
                                                      max_failures=max_failures, tier_hint=tier_hint,
                                                      prefer_model=record.get("model_key"), meta=meta)
@@ -1008,6 +1052,8 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 record["model_key"] = meta["model_key"]
             with self.budget.lock:
                 record["steps"] += 1
+                if action.working_summary is not None:
+                    record["working_summary"] = action.working_summary
                 record["history"].append({"action": action.model_dump()})
                 if action.kind in ("final", "split", "dead_end", "conflict"):
                     # Terminal for this turn. The stigmergic swarm reads the
@@ -1025,7 +1071,27 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             self.store.event("tool_started", task=key, tool=action.tool, arguments=action.arguments)
             try:
                 self.budget.check()
-                if action.tool == "board_post" and self.config.board:
+                if action.tool == "read_task_result" and self.config.engine == "swarm":
+                    target = self.state.get("tasks", {}).get(action.arguments.get("task_id"))
+                    if target is None:
+                        raise ValueError("Unknown task_id")
+                    offset = int(action.arguments.get("offset", 0))
+                    if offset < 0:
+                        raise ValueError("offset must be nonnegative")
+                    observation = json.dumps({"task_id": target["id"], "status": target["status"],
+                        "verified": target["verified"], "content": target["result"][offset:offset + 20000],
+                        "total_chars": len(target["result"]), "files": target["files"]}, ensure_ascii=False)
+                elif action.tool == "read_observation":
+                    observation_id = action.arguments.get("observation_id")
+                    previous = next((h for h in record["history"] if h.get("observation_id") == observation_id), None)
+                    if previous is None:
+                        raise ValueError("Unknown observation_id")
+                    offset = int(action.arguments.get("offset", 0))
+                    if offset < 0:
+                        raise ValueError("offset must be nonnegative")
+                    observation = json.dumps({"content": previous["observation"][offset:offset + 20000],
+                                              "total_chars": len(previous["observation"]), "offset": offset})
+                elif action.tool == "board_post" and self.config.board:
                     kind = str(action.arguments.get("kind", ""))
                     if kind not in BOARD_KINDS:
                         raise ValueError(f"board_post kind must be one of {BOARD_KINDS}")
@@ -1034,7 +1100,9 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                         raise ValueError("board_post requires nonempty text")
                     observation = json.dumps({"posted": entry})
                 else:
-                    if read_only and action.tool not in {"read_file", "list_files", "run_python"}:
+                    # Reading the web is reading: a checker told to verify sources
+                    # was refused fetch_url and failed every research result.
+                    if read_only and action.tool not in READ_ONLY_TOOLS:
                         raise ValueError("Reviewer only has read access")
                     observation = tools.execute(action.tool, action.arguments, timeout=self.budget.remaining())
             except BudgetExceeded:
@@ -1043,7 +1111,12 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 observation = json.dumps({"error": f"{type(exc).__name__}: {exc}"})
             with self.budget.lock:
                 record["pending_tool"] = None
-                record["history"].append({"observation": observation})
+                observation_id = f"obs-{record['steps']}"
+                record["history"].append({"observation": observation, "observation_id": observation_id})
+                record.setdefault("evidence_index", []).append({"observation_id": observation_id,
+                    "tool": action.tool, "arguments": {k: str(v)[:300] for k, v in action.arguments.items()
+                                                       if k in ("url", "path", "query")},
+                    "preview": observation[:300]})
                 self.budget.checkpoint()
             self.store.event("tool_finished", task=key, tool=action.tool, observation=observation)
             # Stuck is judged by what the agent learns, not by a fixed pattern:

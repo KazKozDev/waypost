@@ -102,12 +102,32 @@ class SwarmService:
                 "running": self._running(directory),
                 "monitor": state.get("monitor", [])[-5:],
                 "board": state.get("board", [])[-60:],
+                "tasks": self._task_view(state),
                 "collective": state.get("collective_last"),
                 "tasks_total": len(state.get("tasks", {})),
                 "tasks_done": sum(1 for t in state.get("tasks", {}).values()
-                                  if t.get("status") in ("done", "dead_end")),
+                                  if t.get("status") == "done" and t.get("verified")),
+                "tasks_partial": sum(1 for t in state.get("tasks", {}).values()
+                                     if t.get("status") in ("partial", "blocked", "dead_end")),
                 "artifacts": [str(p.relative_to(directory / "workspace")) for p in
                               sorted((directory / "workspace" / "artifacts").rglob("*")) if p.is_file()]}
+
+    @staticmethod
+    def _task_view(state: dict) -> list[dict]:
+        """Who works on what: every task on the board with its status and
+        the model doing its current attempt, for the UI's agent panel."""
+        records = state.get("records", {})
+        view = []
+        for tid, task in state.get("tasks", {}).items():
+            key = task.get("active_key") or f"t:{tid}:{task.get('attempts', 0)}"
+            view.append({"id": tid, "goal": str(task.get("goal", ""))[:200],
+                         "kind": task.get("work_kind") or task.get("kind"),
+                         "status": task.get("status"), "phase": task.get("phase"),
+                         "attempts": task.get("attempts", 0), "depth": task.get("depth", 0),
+                         "parent": task.get("parent"), "depends_on": task.get("depends_on", []),
+                         "verified": bool(task.get("verified")), "assessment": task.get("assessment"),
+                         "model": (records.get(key) or {}).get("model_key")})
+        return view[-60:]
 
     def list_runs(self) -> list[dict]:
         directories = sorted((p for p in self.root.iterdir() if p.is_dir() and RUN_ID.fullmatch(p.name)),

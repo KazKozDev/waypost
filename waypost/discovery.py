@@ -23,6 +23,8 @@ import logging
 import os
 from typing import Any
 
+import httpx
+
 from . import pricing
 from .providers.openai_compat import OpenAICompatAdapter, ProviderError
 from .registry import Offering, Registry, is_cloud_ollama_model
@@ -326,6 +328,8 @@ def _recheck_prices(
         verdict = pricing.classify(o.model_id, api_model=m, declared=o.free)
         if verdict.is_free == o.free:
             continue
+        if o.list_prices and o.plan_free and verdict.source is pricing.Source.API:
+            continue  # a list price; this key is on the free plan
         was = "free" if o.free else "paid"
         if o.set_pricing(verdict):
             changed.append({"key": o.key, "verdict": str(verdict)})
@@ -342,6 +346,11 @@ async def discover_provider(
         remote = await adapter.list_models(
             provider, timeout=2.0 if provider.is_local else 30.0
         )
+    except httpx.TimeoutException:
+        # A local runtime loading a large model answers /models late, not
+        # never: dropping it would empty the local tail for a whole health
+        # interval. Its availability stays whatever it was.
+        return {"provider": provider.provider, "status": "busy", "detail": "timeout"}
     except ProviderError as exc:
         if provider.is_local:
             registry.update_local_runtime(provider.provider, provider.base_url, None)

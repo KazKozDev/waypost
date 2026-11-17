@@ -547,7 +547,7 @@ body.macos-app .top-header {
   background: var(--border);
   box-shadow: none;
 }
-.status-dot.failed, .status-dot.needs_attention, .status-dot.budget_exhausted {
+.status-dot.partial, .status-dot.failed, .status-dot.needs_attention, .status-dot.budget_exhausted {
   background: var(--red);
   box-shadow: 0 0 0 2px rgba(197, 48, 48, 0.18);
 }
@@ -774,13 +774,16 @@ html,body{height:100%;overflow:hidden}
 .board-list{max-width:850px;margin:0 auto;max-height:30vh;overflow:auto;padding:0 0 10px}
 .board-entry{display:flex;gap:10px;font-size:12px;line-height:1.5;padding:4px 0;border-top:1px solid var(--border-light);min-width:0}
 .board-kind{flex:none;width:86px;font-weight:650;color:var(--text)}.board-kind.dead_end{color:var(--red)}.board-kind.assumption{color:var(--amber)}.board-kind.decision{color:var(--green)}
+.task-row{display:flex;gap:10px;align-items:baseline;font-size:12px;line-height:1.5;padding:4px 0;border-top:1px solid var(--border-light);min-width:0}
+.task-status{flex:none;width:118px;font-weight:650;color:var(--text-muted)}.task-status.working,.task-status.checking{color:var(--amber)}.task-status.done{color:var(--green)}.task-status.failed{color:var(--red)}
+.task-id{flex:none;font-weight:650;color:var(--text)}.task-meta{flex:none;color:var(--text-muted)}.task-goal{color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .board-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;color:var(--text-secondary)}.board-author{color:var(--text-muted)}
 .swarm-composer{padding:12px 20px 15px;background:var(--card);border-top:1px solid var(--border-light)}
 .composer-inner{max-width:850px;margin:auto}.composer-box{display:flex;gap:10px;align-items:flex-end;border:1px solid var(--border);border-radius:12px;background:var(--card);box-shadow:0 2px 7px rgba(0,0,0,.035);padding:9px 9px 9px 14px}
 .composer-box textarea{width:100%;border:0;outline:0;resize:none;min-height:30px;max-height:145px;font:inherit;font-size:13px;line-height:1.5;color:var(--text);background:transparent}
 .composer-send{width:34px;height:34px;flex:none;border:0;border-radius:50%;background:var(--accent);color:var(--accent-fg);font-size:17px;cursor:pointer}.composer-send:disabled{opacity:.5;cursor:default}
 .composer-help{font-size:11px;color:var(--text-muted);text-align:center;margin-top:7px}.composer-error{font-size:12px;color:var(--red);max-width:850px;margin:0 auto 7px;display:none}
-@media(max-width:760px){.swarm-board{padding:0 12px}.board-kind{width:70px}.swarm-right{margin-left:0}.btn{padding:5px 10px}.swarm-feed{padding:18px 13px}.feed-body{max-width:94%}.swarm-composer{padding:10px 12px}}
+@media(max-width:760px){.swarm-board{padding:0 12px}.board-kind{width:70px}.task-status{width:92px}.task-meta{display:none}.swarm-right{margin-left:0}.btn{padding:5px 10px}.swarm-feed{padding:18px 13px}.feed-body{max-width:94%}.swarm-composer{padding:10px 12px}}
 </style></head><body><div class="swarm-app">
 __NAV_HEADER__
 <div class="page-toolbar">
@@ -798,6 +801,7 @@ __NAV_HEADER__
     <button id="delete-button" class="btn danger" title="Delete this task and its files" disabled>Delete</button>
   </div>
 </div>
+<details id="tasks-panel" class="swarm-board" open hidden><summary>Agents <span id="tasks-count"></span></summary><div id="tasks-list" class="board-list"></div></details>
 <details id="board-panel" class="swarm-board" hidden><summary>Swarm board <span id="board-count"></span></summary><div id="board-list" class="board-list"></div></details>
 <main id="feed" class="swarm-feed"><div id="feed-inner" class="feed-inner">
   <div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1>
@@ -827,26 +831,49 @@ function addLog(time,label,detail){
   row.innerHTML='<span class="log-time">'+escapeHtml(clock(time))+'</span><span class="log-label">'+escapeHtml(label)+'</span><span class="log-detail">'+escapeHtml(detail)+'</span>';
   $('feed-inner').appendChild(row);scrollDown();
 }
-const agentOf=e=>{const s=(e.session||'').split(':');if(s[1]==='t'&&s[2])return s[2]+(s[3]&&s[3]!=='1'?' #'+s[3]:'');return s.pop()||'agent'};
+// Sessions are <run>:t|v|q:<task>:<attempt>[...]: the agent doing a task,
+// its independent checker (#2 = second checker), a quorum voter.
+const agentOf=e=>{const id=e.session||'';const s=id.split(':').slice(1);const kind=s[0],task=s[1];
+  if(!['t','v','q'].includes(kind)||!task)return s.pop()||'agent';
+  const attempt=parseInt(s[2])||1;
+  const label=(kind==='v'?'check · ':kind==='q'?'quorum · ':'')+task+(attempt>1?' #'+attempt:'');
+  return kind==='q'?label+' · vote '+(parseInt(s[3])||1):label+(id.endsWith('#2')?' · re-check':'')};
+const agentKey=key=>agentOf({session:'run:'+(key||'')});
 const secs=e=>e.seconds!=null?' · '+e.seconds+' s':'';
 const ladder=e=>{const p=e.router?.fallback_path||[];return p.length>1?' · tried: '+p.join(' → '):''};
 const BOARD_KINDS={fact:'Fact',decision:'Decision',assumption:'Assumption',dead_end:'Dead end'};
 function renderBoard(board){const panel=$('board-panel');if(!board||!board.length){panel.hidden=true;return}
   panel.hidden=false;$('board-count').textContent='· '+board.length;
   $('board-list').innerHTML=board.slice().reverse().map(b=>'<div class="board-entry"><span class="board-kind '+escapeHtml(b.kind)+'">'+escapeHtml(BOARD_KINDS[b.kind]||b.kind)+'</span><span class="board-text">'+escapeHtml(b.text)+' <span class="board-author">— '+escapeHtml(b.author||'')+', round '+escapeHtml(b.round||'')+'</span></span></div>').join('')}
+// A task's state as a person reads it: who is on it and what it waits for.
+function taskState(t){
+  if(t.status==='claimed')return t.phase==='verifying'?['checking','being checked']:['working','working'];
+  if(t.status==='needed')return t.attempts?['queued','retry queued']:['queued','queued'];
+  if(t.status==='waiting')return ['queued','waits for subtasks'];
+  if(t.status==='done')return ['done',t.verified?'accepted ✓':'done'];
+  if(t.status==='partial')return ['failed',t.assessment==='verification_unavailable'?'not verified':'not accepted'];
+  if(t.status==='blocked')return ['failed','blocked'];
+  if(t.status==='dead_end')return ['failed','dead end'];
+  return ['queued',t.status||''];
+}
+function renderTasks(tasks){const panel=$('tasks-panel');if(!tasks||!tasks.length){panel.hidden=true;return}
+  panel.hidden=false;const states=tasks.map(taskState);
+  const n=k=>states.filter(s=>s[0]===k).length;
+  $('tasks-count').textContent='· '+n('working')+' working · '+n('checking')+' checking · '+tasks.filter(t=>t.status==='done').length+'/'+tasks.length+' done';
+  $('tasks-list').innerHTML=tasks.map((t,i)=>'<div class="task-row" style="padding-left:'+(Math.min(t.depth||0,4)*16)+'px"><span class="task-status '+states[i][0]+'">'+escapeHtml(states[i][1])+'</span><span class="task-id">'+escapeHtml(t.id)+'</span><span class="task-meta">'+escapeHtml([t.kind,t.attempts>1?'attempt '+t.attempts:'',t.model||'',t.depends_on?.length?'after '+t.depends_on.join(', '):''].filter(Boolean).join(' · '))+'</span><span class="task-goal" title="'+escapeHtml(t.goal)+'">'+escapeHtml(t.goal)+'</span></div>').join('')}
 function eventView(e){
   const kind=e.event||'';const task=e.task||e.role||'';
   if(kind==='user_task')return addBubble('You',e.text,'user');
   if(kind==='user_message_queued')return addBubble('You · follow-up',e.text,'user');
   if(kind==='plan')return addBubble('Swarm plan', (e.plan?.tasks||[]).map((t,i)=>(i+1)+'. '+t.role+' — '+t.instruction).join('\n'), 'monitor');
   if(kind==='progress_assessment')return addBubble('Progress agent · '+e.action,e.reason+(e.guidance?'\n'+e.guidance:''),'monitor');
-  if(kind==='task_done')return addLog(e.time,'Finished: '+task,e.role||'');
-  if(kind==='tool_started')return addLog(e.time,task+' · '+e.tool, e.arguments?.path||e.arguments?.code?.slice(0,100)||'');
-  if(kind==='tool_finished')return addLog(e.time,task+' · result',e.observation||'');
+  if(kind==='task_done')return addLog(e.time,'Finished · '+agentKey(task),e.role||'');
+  if(kind==='tool_started')return addLog(e.time,agentKey(task)+' · '+e.tool, e.arguments?.path||e.arguments?.code?.slice(0,100)||'');
+  if(kind==='tool_finished')return addLog(e.time,agentKey(task)+' · result',e.observation||'');
   if(kind==='llm_request')return addLog(e.time,'Request · '+agentOf(e),'waiting for the model…');
   if(kind==='llm_response')return addLog(e.time,'Response · '+agentOf(e),(e.router?.provider||'')+' / '+(e.router?.model||'')+secs(e)+ladder(e));
   if(kind==='llm_error')return addLog(e.time,'Error · '+agentOf(e),(e.status?e.status+' · ':'')+(e.error||'')+secs(e)+ladder(e));
-  if(kind==='invalid_output')return addLog(e.time,'Fixing the response',e.error||'Invalid format');
+  if(kind==='invalid_output')return addLog(e.time,'Fixing the response · '+agentKey(task),e.error||'Invalid format');
   if(kind==='task_posted')return addLog(e.time,'Board · needed '+e.task,(e.goal||'')+(e.depends_on?.length?' · after: '+e.depends_on.join(', '):''));
   if(kind==='task_claimed')return addLog(e.time,'Claimed · '+e.task,(e.work_kind||'')+(e.attempt>1?' · attempt '+e.attempt:''));
   if(kind==='mark_done')return addLog(e.time,'Done · '+e.task,(e.verified?'✓ verified'+(e.work_kind==='build'?' by running':''):'')+(e.files?.length?' · '+e.files.join(', '):''));
@@ -854,18 +881,19 @@ function eventView(e){
   if(kind==='task_dead_end')return addLog(e.time,'Dead end · '+e.task,e.reason||'');
   if(kind==='verified')return addLog(e.time,'Verified · '+e.task,'confirmed by an independent agent ('+(e.work_kind||'')+')');
   if(kind==='verify_failed')return addBubble('Verification failed · '+e.task,(e.problems||[]).map(p=>'- '+p).join('\n'),'monitor');
+  if(kind==='checker_stuck')return addLog(e.time,'Checker stuck · '+task,'not a verdict — '+(e.round===1?'another checker takes over':'verification unavailable'));
   if(kind==='verdict_without_evidence')return addLog(e.time,'Verdict without evidence · '+e.task,'discarded — re-verifying');
   if(kind==='answer_cut_off')return addLog(e.time,'Answer cut off · '+e.task,'sent back: a complete answer is needed');
   if(kind==='answer_not_readable')return addLog(e.time,'Answer in JSON · '+e.task,'sent back: readable text is needed');
-  if(kind==='verify_unavailable')return addLog(e.time,'Verification unavailable · '+e.task,e.error||'');
+  if(kind==='verify_unavailable'||kind==='verification_unavailable')return addLog(e.time,'Verification unavailable · '+e.task,e.error||'');
   if(kind==='dead_end_suspected')return addLog(e.time,'Suspected dead end · '+e.task,(e.reason||'')+' — another agent will check');
   if(kind==='task_reused')return addLog(e.time,'Already done · '+e.task,'reused result of '+e.twin);
   if(kind==='task_unverified')return addLog(e.time,'Not verified · '+e.task,'the code was never run — back to the board');
   if(kind==='task_retry')return addLog(e.time,'Retry · '+e.task,e.why||'');
   if(kind==='task_ready_to_integrate')return addLog(e.time,'Integrate · '+e.task,'all subtasks are ready');
-  if(kind==='quorum')return addBubble('Quorum · '+e.task,'Dispute: '+(e.between||[]).join(' vs ')+'\nVotes: '+(e.votes||[]).join(', ')+'\nWinner: '+e.winner,'monitor');
+  if(kind==='quorum')return addBubble('Quorum · '+e.task,'Dispute: '+(e.between||[]).join(' vs ')+'\nVotes: '+(e.votes||[]).join(', ')+(e.winner?'\nWinner: '+e.winner:'\nUnresolved: no evidence-backed majority'),'monitor');
   if(kind==='swarm_result'){finalRound=e.round;return addBubble('Swarm result',e.text,'result')}
-  if(kind==='swarm_done')return addLog(e.time,'Swarm',e.goal_status==='dead_end'?'goal not achieved':'goal achieved'+(e.verified?' and verified by running':''));
+  if(kind==='swarm_done')return addLog(e.time,'Swarm',e.goal_status==='done'&&e.verified?'goal accepted after verification':'partial result — goal not accepted');
   if(kind==='coordinator_plan')return addBubble('Council · plan (round '+e.round+')','Team: '+(e.team||[]).join(', ')+(e.council?' · decided by '+e.council+' models':'')+'\n'+(e.plan||[]).map((x,i)=>(i+1)+'. '+x).join('\n')+(e.facts?.length?'\nFacts: '+e.facts.join('; '):''),'monitor');
   if(kind==='coordinator_step'){const ACT={post:'post requests',deliberate:'debate',review:'review',finish:'deliver',replan:'replan'};
     return addBubble('Council · '+(ACT[e.action]||e.action)+(e.width>1?' · '+e.width+' votes':''),(e.progress?'✓ progress made':'✗ no progress')+(e.looping?' · looping':'')+(e.done?' · done':'')+'\n'+(e.reasoning||'')+(e.question?'\nQuestion: '+e.question:'')+(e.requests?.length?'\nRequests: '+e.requests.join(', '):''),'monitor')}
@@ -889,21 +917,21 @@ function eventView(e){
   if(kind==='board_post')return addLog(e.time,'Board · '+(BOARD_KINDS[e.entry_kind]||e.entry_kind),e.text+' — '+(e.author||''));
   if(kind==='lesson_saved')return addLog(e.time,'Memory',(e.passed?'success lesson':'failure lesson')+' saved'+(e.dead_ends?' · dead ends: '+e.dead_ends:''));
   if(kind==='autonomous_finish')return addLog(e.time,e.delivered===false?'Finished without a result':'Finished autonomously',e.reason||'');
-  if(kind==='model_call_failed')return addLog(e.time,'Retry · '+(e.role||''),'attempt '+e.failure+' · '+(e.error||''));
+  if(kind==='model_call_failed')return addLog(e.time,'Retry · '+agentKey(e.role),'attempt '+e.failure+' · '+(e.error||''));
   if(kind==='router_unreachable')return addLog(e.time,'Router unreachable',(e.role||'')+' · retrying in '+e.next_try_s+' s ('+e.waited+' s elapsed)');
   if(kind==='waiting_for_models')return addLog(e.time,'No live models','pausing '+e.seconds+' s, then retrying the same step · '+(e.reason||''));
   if(kind==='run_stopped')return addLog(e.time,'Status',(e.status||'')+(e.error?' · '+e.error:''));
   if(kind==='paused'||kind==='resumed'||kind==='replan'||kind==='interrupt_requested'||kind==='pause_requested'||kind==='resume_requested')return addLog(e.time,'Control',kind+(e.reason?' · '+e.reason:''));
 }
 async function api(path,options={}){const response=await fetch(path,options);let data=await response.json();if(!response.ok)throw new Error(data.detail||'Request failed');return data}
-function setStatus(s){currentStatus=s.status;const labels={starting:'Starting',running:'Running',paused:'Paused',interrupted:'Interrupted',completed:'Completed',failed:'Failed',needs_attention:'Needs input',budget_exhausted:'Budget exhausted'};
+function setStatus(s){currentStatus=s.status;const labels={starting:'Starting',running:'Running',paused:'Paused',interrupted:'Interrupted',completed:'Completed',partial:'Partial result',failed:'Failed',needs_attention:'Needs input',budget_exhausted:'Budget exhausted'};
   const c=s.collective;const coll=(s.tasks_total?' · tasks '+s.tasks_done+'/'+s.tasks_total:'')+(c?' · collective '+c.size+'/'+c.width:'');
   const collTitle=c?('Last collective: '+c.role+' — '+(c.families||[]).filter(Boolean).join(', ')+(c.reason?'\nNarrowed: '+c.reason:'')):'';
   $('run-status').innerHTML='<span class="status-dot '+escapeHtml(s.status)+'"></span><span title="'+escapeHtml(collTitle)+'">'+escapeHtml(labels[s.status]||s.status)+' · '+escapeHtml(s.phase||'')+' · calls '+escapeHtml(s.calls||0)+escapeHtml(coll)+'</span>';
-  renderBoard(s.board);
+  renderBoard(s.board);renderTasks(s.tasks);
   $('pause-button').disabled=!s.running||s.paused;$('resume-button').disabled=!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;$('delete-button').disabled=false;
-  if(s.status==='completed'&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Swarm result',s.draft,'result')}
-  if(['failed','needs_attention','budget_exhausted'].includes(s.status)&&s.error)showError(s.error);
+  if(['completed','partial'].includes(s.status)&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Swarm result',s.draft,'result')}
+  if(['failed','partial','needs_attention','budget_exhausted'].includes(s.status)&&s.error)showError(s.error);
   else if(s.status!=='starting')showError('');
 }
 async function refreshRuns(){const data=await api('/v1/swarm/runs');const select=$('run-select');const old=runId;
@@ -911,7 +939,7 @@ async function refreshRuns(){const data=await api('/v1/swarm/runs');const select
   if(!initialized&&!runId&&!newRunMode&&data.runs.length)runId=data.runs[0].id;
   initialized=true;select.value=runId||'';if(runId!==old)resetFeed();
 }
-function resetFeed(){offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.</p></div>';showError('');renderBoard([])}
+function resetFeed(){offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.</p></div>';showError('');renderBoard([]);renderTasks([])}
 async function poll(){if(pollInFlight||!runId)return;pollInFlight=true;try{
   const [status,events]=await Promise.all([api('/v1/swarm/runs/'+runId),api('/v1/swarm/runs/'+runId+'/events?offset='+offset)]);
   for(const e of events.events)eventView(e);offset=events.next_offset;setStatus(status);

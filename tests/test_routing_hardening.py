@@ -484,3 +484,85 @@ async def test_inflight_is_tracked_and_released(db):
     router, executor, _, _, _, _ = build(handler, [a], db)
     await asyncio.gather(*(run(router, executor, f"q{i}") for i in range(3)))
     assert executor.inflight == {}  # every entry released
+
+
+# ------------------------------------------------- limits stated in headers
+
+
+def test_a_lower_limit_a_provider_states_tightens_the_quota(db):
+    # Mistral's manifest says 30 rpm / 500k tpm; its headers say 2 / 40k.
+    o = cloud("mistral", 1, limit_rpm=30, limit_tpm=500_000)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger)
+
+    def handler(request):
+        return httpx.Response(200, json=ok_body(), headers={
+            "x-ratelimit-limit-req-minute": "2",
+            "x-ratelimit-limit-tokens-minute": "40000",
+            "x-ratelimit-remaining-req-minute": "1",
+        })
+
+    adapter = OpenAICompatAdapter(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    adapter.on_limits = g.on_headers
+    req = ChatRequest(messages=[ChatMessage(role="user", content="hi")])
+    asyncio.run(adapter.complete(o, req, 10.0))
+    buckets = ledger._buckets["mistral/m#0"]
+    assert buckets["rpm"].limit == 2
+    assert buckets["tpm"].limit == 40_000
+    assert buckets["rpd"].limit == 100  # not stated, untouched
+
+
+def test_a_higher_stated_limit_never_loosens_the_manifest(db):
+    # Groq states the Developer plan; the manifest records the free one.
+    o = cloud("groq", 1, limit_rpm=30, limit_rpd=1000, limit_tpm=8000)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger)
+    g.on_headers(o, None, {"x-ratelimit-limit-requests": "500000",
+                           "x-ratelimit-limit-tokens": "250000"})
+    buckets = ledger._buckets["groq/m#0"]
+    assert (buckets["rpm"].limit, buckets["rpd"].limit, buckets["tpm"].limit) == (30, 1000, 8000)
+
+
+def test_a_bare_requests_limit_is_read_only_where_its_window_is_known(db):
+    groq = cloud("groq", 1, limit_rpm=30, limit_rpd=1000)
+    other = cloud("other", 2, limit_rpm=30, limit_rpd=1000)
+    ledger = Ledger(db)
+    ledger.register(groq)
+    ledger.register(other)
+    g = RateGovernor(ledger)
+    g.on_headers(groq, None, {"x-ratelimit-limit-requests": "500"})
+    g.on_headers(other, None, {"x-ratelimit-limit-requests": "20"})
+    assert ledger._buckets["groq/m#0"]["rpd"].limit == 500   # Groq: per day
+    assert ledger._buckets["groq/m#0"]["rpm"].limit == 30
+    assert ledger._buckets["other/m#0"]["rpm"].limit == 30   # unknown window
+    assert ledger._buckets["other/m#0"]["rpd"].limit == 1000
+
+
+def test_a_stated_limit_is_followed_back_up_only_to_the_manifest(db):
+    o = cloud("mistral", 1, limit_rpm=30)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger)
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "2"})
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "10"})
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 10
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "90"})
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 30
+
+
+def test_429_learning_works_from_the_stated_limit_not_the_manifest(db):
+    o = cloud("mistral", 1, limit_rpm=40)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger, burst_threshold=2, calm_s=0.0)
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "8"})
+    g.on_rate_limit(o, 0)
+    g.on_rate_limit(o, 0)
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 6   # 8 × 0.75
+    for _ in range(10):
+        g._learned["mistral/m#0"].last_429 = 0.0
+        g._learned["mistral/m#0"].last_grow = 0.0
+        g.on_success(o, 0)
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 8   # never back to 40

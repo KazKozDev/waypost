@@ -15,7 +15,7 @@ def split(*subtasks):
     specs = []
     for s in subtasks:
         sid, _, dep = s.partition("<")
-        specs.append({"id": sid, "goal": f"goal of {sid}", "kind": "build",
+        specs.append({"id": sid, "goal": f"goal of {sid}", "kind": "write",
                       "depends_on": [dep] if dep else []})
     return {"kind": "split", "subtasks": specs}
 
@@ -44,6 +44,7 @@ class Script:
         self.script = {k: list(v) for k, v in script.items()}
         self.calls = []
         self.prompts = {}
+        self.systems = {}
 
     def factory(self, config, budget, store):
         self.budget = budget
@@ -52,6 +53,7 @@ class Script:
     def ask(self, role, system, prompt, schema=None, avoid_families=None, tier_hint=None,
             prefer_model=None):
         self.calls.append(role)
+        self.systems[role] = system
         self.tiers = getattr(self, "tiers", {})
         self.tiers[role] = tier_hint
         self.preferred = getattr(self, "preferred", [])
@@ -76,6 +78,19 @@ def _run_python_ok(monkeypatch):
         {"exit_code": 0, "timed_out": False, "output": "1\n", "truncated": False}))
 
 
+def evidence_verdict(excerpt, obs="obs-1"):
+    return {"kind":"final","answer":"VERIFIED","checked_claims":[
+        {"claim":"Checked against the source or execution", "evidence":[{"observation_id":obs,"excerpt":excerpt}]}]}
+
+@pytest.fixture(autouse=True)
+def _fake_source(monkeypatch, request):
+    if request.node.name.startswith("test_fetch_url_"):
+        return
+    from waypost.swarm.tools import WorkspaceTools
+    monkeypatch.setattr(WorkspaceTools,"_fetch_url",lambda self,url,offset=0: json.dumps(
+        {"url":url,"status":200,"content":"330 m, opened in 1889"}))
+
+
 def run(tmp_path, script, **config):
     backend = Script(script)
     state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", **config), backend.factory).run("Task")
@@ -89,139 +104,168 @@ def test_a_simple_task_is_one_agent_and_an_independent_check(tmp_path):
     assert state["calls"] == 2 and backend.calls == ["t:goal:1", "v:goal:1"]
 
 
-def test_an_impossibility_confirmed_by_a_second_agent_is_a_result(tmp_path):
-    state, backend, events = run(tmp_path, {"t:goal:1": [dead("no DNS in this sandbox")],
-                                            "t:goal:2": [dead("confirmed: no DNS")]})
-    assert state["status"] == "completed" and state["calls"] == 2
+def test_an_impossibility_is_partial_not_success(tmp_path):
+    state, backend, events = run(tmp_path, {"t:goal:1": [dead("no DNS")], "t:goal:2": [dead("confirmed: no DNS")]})
+    assert state["status"] == "partial" and state["calls"] == 2
     assert "confirmed: no DNS" in state["draft"]
-    assert "Check it yourself" in backend.prompts["t:goal:2"][0]
 
 
 def test_a_false_alarm_is_overturned_by_the_second_agent(tmp_path):
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [dead("pygame is not installed")],
-        "t:goal:2": [RUN, final("installed pygame with pip; game runs")]})
+        "t:goal:1": [dead("missing information")], "t:goal:2": [final("Found the requested information")],
+        "v:goal:2": [final("VERIFIED")]})
     assert state["tasks"]["goal"]["status"] == "done"
-    assert state["draft"].startswith("installed pygame")
     assert any(e["event"] == "dead_end_suspected" for e in events)
 
 
-def test_code_counts_as_done_only_after_it_ran(tmp_path):
+def test_code_counts_as_done_only_after_the_checker_runs_the_artifact(tmp_path):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [write("game.py"), final("written")],
-        "t:goal:2": [RUN, final("ran it: 1")]})
-    assert state["status"] == "completed" and state["draft"] == "ran it: 1"
-    assert state["tasks"]["goal"]["verified"] is True
-    assert any(e["event"] == "task_unverified" for e in events)
-    assert "did not run it" in backend.prompts["t:goal:2"][0]
+        "v:goal:1": [{"kind": "tool", "tool": "run_artifact", "arguments": {"path": "artifacts/t/goal/1/game.py"}},
+                     evidence_verdict("1") ]})
+    assert state["status"] == "completed" and state["tasks"]["goal"]["verified"]
+    assert "game.py" in state["draft"]
 
 
 def test_the_agent_splits_and_then_integrates_its_subtasks(tmp_path):
     state, backend, events = run(tmp_path, {
-        **twice("goal", split("a", "b<a")),
-        "t:goal.a:1": [final("A result")], "t:goal.b:1": [final("B result")],
-        "t:goal:3": [final("A+B integrated")]})
+        "t:goal:1": [split("a", "b<a")],
+        "t:goal.a:1": [final("A result")], "v:goal.a:1": [final("VERIFIED")],
+        "t:goal.b:1": [final("B result")], "v:goal.b:1": [final("VERIFIED")],
+        "t:goal:2": [final("A+B integrated")], "v:goal:2": [final("VERIFIED")]})
     assert state["status"] == "completed" and state["draft"] == "A+B integrated"
-    done = [e["task"] for e in events if e["event"] == "mark_done"]
-    assert done == ["goal.a", "goal.b", "goal"]
-    assert "A result" in backend.prompts["t:goal:3"][0] and "B result" in backend.prompts["t:goal:3"][0]
+    assert [e["task"] for e in events if e["event"] == "mark_done"] == ["goal.a", "goal.b", "goal"]
 
 
-def test_the_same_work_is_never_done_twice(tmp_path):
-    same = {"kind": "split", "subtasks": [
-        {"id": "x", "goal": "Write the parser", "kind": "build", "depends_on": []},
-        {"id": "y", "goal": "write the parser!", "kind": "build", "depends_on": []}]}
+def test_identical_independent_work_reuses_accepted_result(tmp_path):
+    same = {"kind":"split", "subtasks":[
+        {"id":"x", "goal":"Write a paragraph", "kind":"write"},
+        {"id":"y", "goal":"write a paragraph", "kind":"write"}]}
     state, backend, events = run(tmp_path, {
-        **twice("goal", same), "t:goal.x:1": [final("parser")], "t:goal:3": [final("done")]})
+        "t:goal:1":[same], "t:goal.x:1":[final("Paragraph")], "v:goal.x:1":[final("VERIFIED")],
+        "t:goal:2":[final("Integrated")], "v:goal:2":[final("VERIFIED")]})
     assert state["status"] == "completed"
     assert "t:goal.y:1" not in backend.calls
     assert state["tasks"]["goal.y"]["reused"] == "goal.x"
 
 
-def test_a_dead_end_scares_off_the_same_goal(tmp_path):
-    first = {"kind": "split", "subtasks": [
-        {"id": "a", "goal": "fetch the page", "kind": "research", "depends_on": []},
-        {"id": "b", "goal": "summarize", "kind": "write", "depends_on": ["a"]}]}
-    again = {"kind": "split", "subtasks": [
-        {"id": "c", "goal": "Fetch the page", "kind": "research", "depends_on": []},
-        {"id": "d", "goal": "report", "kind": "write", "depends_on": []}]}
+def test_dead_dependency_blocks_consumers(tmp_path):
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [first], "t:goal:2": [first],
-        "t:goal.a:1": [dead("no network")], "t:goal.a:2": [dead("no network, confirmed")],
-        "t:goal.b:1": [final("summary of nothing")],
-        "t:goal:3": [again], "t:goal.d:1": [final("report")],
-        "t:goal:4": [final("could not fetch: no network")]})
-    assert state["tasks"]["goal.c"]["status"] == "dead_end"
-    assert "t:goal.c:1" not in backend.calls  # the dead end was reused, not retried
-    assert "no network" in backend.prompts["t:goal:3"][0]
+        "t:goal:1":[split("a", "b<a")],
+        "t:goal.a:1":[dead("no network")], "t:goal.a:2":[dead("confirmed")],
+        "t:goal:2":[final("Could not finish")], "v:goal:2":[final("PROBLEMS: missing result")],
+        "t:goal:3":[final("Still missing")], "v:goal:3":[final("PROBLEMS: missing result")]})
+    assert state["tasks"]["goal.b"]["status"] == "blocked"
+    assert "t:goal.b:1" not in backend.calls and state["status"] == "partial"
 
 
-def test_a_conflict_is_settled_by_a_quorum(tmp_path):
-    state, backend, events = run(tmp_path, {
-        **twice("goal", split("a", "b")),
-        "t:goal.a:1": [final("the answer is 41")], "t:goal.b:1": [final("the answer is 42")],
-        "t:goal:3": [{"kind": "conflict", "between": ["goal.a", "goal.b"], "answer": "41 or 42?"}],
-        "quorum:goal": [{"winner": "goal.b", "why": "6*7=42"}],
-        "quorum:goal#2": [{"winner": "goal.b", "why": "checked"}],
-        "quorum:goal#3": [{"winner": "goal.a", "why": "hm"}],
-        "t:goal:4": [final("42")]})
-    quorum = next(e for e in events if e["event"] == "quorum")
-    assert quorum["winner"] == "goal.b" and state["tasks"]["goal.a"]["status"] == "dead_end"
-    assert state["draft"] == "42" and "goal.b is right" in backend.prompts["t:goal:4"][0]
+def test_evidence_majority_keeps_both_original_results(tmp_path):
+    from waypost.swarm.llm import Budget
+    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", memory=False))
+    engine.state = {"tasks":{}, "records":{}, "round":1, "calls":0, "board":[]}
+    engine.budget = Budget(engine.config, engine.state, engine.store)
+    parent = engine._new_task("goal", "choose", kind="write")
+    parent.update(children=["a","b"], attempts=1)
+    for tid in ("a","b"):
+        engine._new_task(tid, tid, kind="analyze").update(status="done",result="42",verified=True)
+    def worker(role, instruction, context, key, **kwargs):
+        engine.state["records"][key] = {
+            "family": key, "history":[{"action":{"tool":"run_python"}},
+                {"observation_id":"obs-1", "observation":json.dumps({"exit_code":0,"output":"42"})}],
+            "outcome":{**evidence_verdict("42"), "winner":"b"}}
+        return "checked"
+    engine._worker = worker
+    engine._on_conflict(parent,{"between":["a","b"]},"",{})
+    assert parent["resolutions"][-1]["winner"] == "b"
+    assert engine.state["tasks"]["a"]["status"] == "done"
 
 
 def test_no_quorum_without_a_conflict(tmp_path):
     state, backend, events = run(tmp_path, {
-        **twice("goal", split("a", "b")), "t:goal.a:1": [final("A")], "t:goal.b:1": [final("B")],
-        "t:goal:3": [final("A and B")]})
-    assert not any(c.startswith("quorum") for c in backend.calls)
+        "t:goal:1": [split("a", "b")],
+        "t:goal.a:1": [final("A")], "v:goal.a:1": [final("VERIFIED")],
+        "t:goal.b:1": [final("B")], "v:goal.b:1": [final("VERIFIED")],
+        "t:goal:2": [final("A and B")], "v:goal:2": [final("VERIFIED")]})
+    assert state["status"] == "completed"
+    assert not any(c.startswith("q:") for c in backend.calls)
 
 
-def test_an_agent_that_keeps_failing_gives_the_task_up(tmp_path):
+def test_an_agent_that_keeps_getting_stuck_gives_the_task_up(tmp_path):
+    stuck = [{"kind": "tool", "tool": "list_files", "arguments": {}}] * 7
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [RuntimeError("502")] * 3, "t:goal:2": [RuntimeError("502")] * 3,
-        "t:goal:3": [RuntimeError("502")] * 3})
+        "t:goal:1": list(stuck), "t:goal:2": list(stuck), "t:goal:3": list(stuck)})
     assert state["tasks"]["goal"]["status"] == "dead_end"
     assert "gave up after 3 attempts" in state["tasks"]["goal"]["result"]
-    assert state["status"] == "completed"
+    assert state["status"] == "partial"
+
+
+CHECKER_STUCK = [{"kind": "tool", "tool": "list_files", "arguments": {}}] * 7
+
+
+def test_a_stuck_checker_is_replaced_not_counted_as_a_rejection(tmp_path):
+    """Live: a checker spent 97 calls, got stuck, and its STUCK note was
+    filed as the problem with the work, which was then redone."""
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [final("42")], "v:goal:1": list(CHECKER_STUCK), "v:goal:1#2": [final("VERIFIED")]})
+    assert state["status"] == "completed" and state["tasks"]["goal"]["attempts"] == 1
+    assert not any(e["event"] == "verify_failed" for e in events)
+    assert "got stuck" in backend.systems["v:goal:1#2"]
+
+
+def test_two_stuck_checkers_leave_the_work_unverified_not_rejected(tmp_path):
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [final("42")], "v:goal:1": list(CHECKER_STUCK), "v:goal:1#2": list(CHECKER_STUCK)})
+    goal = state["tasks"]["goal"]
+    assert goal["attempts"] == 1 and goal["status"] == "partial"
+    assert goal["assessment"] == "verification_unavailable"
+    assert not any(e["event"] == "verify_failed" for e in events)
+
+
+def test_no_model_answering_waits_instead_of_burning_the_tasks_attempts(tmp_path):
+    """Live: the router had no candidates for 30 s; three attempts went in
+    seconds and the goal was marked a dead end without one model answer."""
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [RuntimeError("503")] * 6 + [final("42")], "v:goal:1": [final("VERIFIED")]})
+    assert state["status"] == "completed" and state["draft"] == "42"
+    assert state["tasks"]["goal"]["attempts"] == 1
+    assert [e["attempt"] for e in events if e["event"] == "waiting_for_models"] == [1, 2]
+    assert not any(e["event"] in ("task_retry", "task_dead_end") for e in events)
+
+
+def test_a_lasting_outage_ends_the_run_without_calling_the_task_impossible(tmp_path):
+    state, backend, events = run(tmp_path, {"t:goal:1": [RuntimeError("503")] * 100})
+    assert state["tasks"]["goal"]["status"] == "needed"
+    assert state["tasks"]["goal"]["attempts"] == 1
+    assert "models unavailable" in state["error"]
+    assert not any(e["event"] == "task_dead_end" for e in events)
 
 
 def test_splitting_stops_at_the_depth_limit(tmp_path):
-    def level(tid):
-        return {"kind": "split", "subtasks": [
-            {"id": "a", "goal": f"deeper part of {tid}", "kind": "build", "depends_on": []},
-            {"id": "b", "goal": f"side part of {tid}", "kind": "build", "depends_on": []}]}
-    script, tid = {}, "goal"
-    for _ in range(3):
-        script.update(twice(tid, level(tid)))
-        script[f"t:{tid}.b:1"] = [final("side done")]
-        script[f"t:{tid}:3"] = [final(f"{tid} integrated")]
-        tid = f"{tid}.a"
-    script.update(twice(tid, level(tid)))            # depth 3: refused both times
-    script[f"t:{tid}:3"] = [final("did it myself")]
-    state, backend, events = run(tmp_path, script)
-    assert state["status"] == "completed" and state["draft"] == "goal integrated"
-    assert "Do not split further" in backend.prompts[f"t:{tid}:3"][0]
+    engine=SwarmEngine(tmp_path,SwarmConfig(engine="swarm",memory=False))
+    engine.state={"tasks":{},"board":[]}
+    task=engine._new_task("goal","deep task",depth=3)
+    task["attempts"]=1
+    engine._on_split(task,split("a","b"),"",{})
+    assert not task["children"] and task["status"] == "needed"
+    assert "Depth 3" in task["notes"][-1]
 
 
 def test_a_task_never_waits_on_its_own_ancestor(tmp_path):
-    same = {"kind": "split", "subtasks": [
-        {"id": "a", "goal": "Task", "kind": "build", "depends_on": []},
-        {"id": "b", "goal": "other", "kind": "build", "depends_on": []}]}
-    state, backend, events = run(tmp_path, {
-        **twice("goal", same), "t:goal.a:1": [final("a")], "t:goal.b:1": [final("b")],
-        "t:goal:3": [final("done")]})
-    assert state["status"] == "completed" and state["draft"] == "done"
-    assert state["tasks"]["goal.a"]["depends_on"] == []
+    engine=SwarmEngine(tmp_path,SwarmConfig(engine="swarm",memory=False))
+    engine.state={"tasks":{},"board":[]}
+    engine._new_task("goal","Task")["status"]="waiting"
+    child=engine._new_task("goal.a","Task",parent="goal")
+    assert child["depends_on"] == []
 
 
-def test_first_attempt_must_do_the_task_itself(tmp_path):
-    state, backend, events = run(tmp_path, {
-        "t:goal:1": [split("a", "b")], "t:goal:2": [final("did it myself")]})
-    assert state["draft"] == "did it myself" and state["calls"] == 2
-    assert any(e["event"] == "split_refused" for e in events)
-    assert "Do the task yourself first" in backend.prompts["t:goal:2"][0]
-    assert not any(c.startswith("t:goal.") for c in backend.calls)
+def test_first_attempt_can_split_without_a_wasted_retry(tmp_path):
+    from waypost.swarm.llm import Budget
+    engine=SwarmEngine(tmp_path,SwarmConfig(engine="swarm",memory=False))
+    engine.state={"tasks":{},"board":[],"calls":0}
+    engine.budget=Budget(engine.config,engine.state,engine.store)
+    task=engine._new_task("goal","compound task");task["attempts"]=1
+    engine._on_split(task,split("a","b"),"",{})
+    assert task["status"] == "waiting" and len(task["children"]) == 2
 
 
 def test_agent_history_does_not_resend_whole_files():
@@ -238,7 +282,8 @@ def test_agent_history_does_not_resend_whole_files():
 
 def test_the_result_carries_the_product_files(tmp_path):
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [write("snake.py", "print('snake')"), RUN, final("pip output: installed pygame")]})
+        "t:goal:1": [write("snake.py", "print('snake')"), RUN, final("pip output: installed pygame")],
+        "v:goal:1": [{"kind":"tool","tool":"run_artifact","arguments":{"path":"artifacts/t/goal/1/snake.py"}}, evidence_verdict("1")]})
     assert state["status"] == "completed"
     assert "Result files" in state["draft"] and "artifacts/t/goal/1/snake.py" in state["draft"]
     assert "print('snake')" in state["draft"]
@@ -257,7 +302,9 @@ def test_an_agent_reads_back_what_it_wrote_by_the_same_name(tmp_path):
 
 def test_first_attempt_asks_for_a_mid_model_a_retry_for_a_large_one(tmp_path):
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [write("g.py"), final("not run")], "t:goal:2": [RUN, final("ran")]})
+        "t:goal:1":[final("Draft")], "v:goal:1":[final("PROBLEMS: missing requirement")],
+        "t:goal:2":[final("Fixed")], "v:goal:2":[final("VERIFIED")]})
+    assert state["status"] == "completed"
     assert backend.tiers["t:goal:1"] == "M" and backend.tiers["t:goal:2"] == "L"
 
 
@@ -289,15 +336,15 @@ def final_kind(text, kind):
     return {"kind": "final", "answer": text, "work_kind": kind}
 
 
-LOOK = {"kind": "tool", "tool": "list_files", "arguments": {}}  # the checker gathers evidence
+LOOK = {"kind": "tool", "tool": "fetch_url", "arguments": {"url":"https://example.org/eiffel"}}  # the checker gathers evidence
 
 
 def test_research_is_checked_against_its_sources(tmp_path):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [final_kind("330 m, 1889 [https://example.org/eiffel]", "research")],
-        "v:goal:1": [LOOK, final("VERIFIED: the page states 330 m and 1889")]})
+        "v:goal:1": [LOOK, evidence_verdict("330 m")]})
     assert state["tasks"]["goal"]["verified"] is True and state["tasks"]["goal"]["work_kind"] == "research"
-    assert "fetch_url" in backend.prompts["v:goal:1"][0] or True
+    assert "fetch_url" in backend.systems["v:goal:1"]
     assert backend.tiers["v:goal:1"] == "M"
     assert state["draft"].startswith("330 m")
 
@@ -307,25 +354,26 @@ def test_checker_problems_send_the_work_back_and_it_gets_fixed(tmp_path):
         "t:goal:1": [final_kind("It is 300 m tall.", "research")],
         "v:goal:1": [LOOK, final("PROBLEMS:\n- no source cited\n- height today is 330 m")],
         "t:goal:2": [final_kind("330 m [https://example.org/eiffel]", "research")],
-        "v:goal:2": [LOOK, final("VERIFIED")]})
+        "v:goal:2": [LOOK, evidence_verdict("330 m")]})
     assert state["draft"].startswith("330 m") and state["tasks"]["goal"]["verified"] is True
     assert "height today is 330 m" in backend.prompts["t:goal:2"][0]
     assert any(e["event"] == "verify_failed" for e in events)
 
 
-def test_two_failed_checks_deliver_with_the_problems_attached(tmp_path):
-    state, backend, events = run(tmp_path, {
-        "t:goal:1": [final_kind("A letter of 40 words.", "write")],
-        "v:goal:1": [final("PROBLEMS: 40 words, the task asks for 120-150")],
-        "t:goal:2": [final_kind("A letter of 60 words.", "write")],
-        "v:goal:2": [final("PROBLEMS: 60 words, the task asks for 120-150")]})
-    assert state["status"] == "completed" and state["tasks"]["goal"]["verified"] is False
-    assert "Not confirmed by verification" in state["draft"] and "120-150" in state["draft"]
+def test_failed_checks_deliver_partial_without_reward(tmp_path):
+    script={}
+    for i in (1,2,3):
+        script[f"t:goal:{i}"]=[final_kind("Too short.","write")]
+        script[f"v:goal:{i}"]=[final("PROBLEMS: task asks for 120-150 words")]
+    state,backend,events=run(tmp_path,script)
+    assert state["status"] == "partial" and not state["tasks"]["goal"]["verified"]
+    assert "Not confirmed by verification" in state["draft"]
+    assert state["kind_stats"]["swarm-write"]["llama"]["ok"] == 0
 
 
 def test_a_missing_checker_does_not_block_the_work(tmp_path):
     state, backend, events = run(tmp_path, {"t:goal:1": [final_kind("Average is 144.33", "analyze")]})
-    assert state["status"] == "completed" and state["draft"] == "Average is 144.33"
+    assert state["status"] == "partial" and state["draft"].startswith("Average is 144.33")
     assert any(e["event"] == "verify_unavailable" for e in events)
 
 
@@ -337,6 +385,42 @@ def test_the_checker_is_another_model_and_cannot_write(tmp_path):
     assert state["tasks"]["goal"]["verified"] is True
     assert not (tmp_path / "workspace/artifacts/v/goal/1/x").exists()
 
+
+
+def test_a_missing_checker_is_not_a_verification_even_after_a_run(tmp_path):
+    # Extracting a PDF with run_python proves nothing about research facts.
+    state, backend, events = run(tmp_path, {"t:goal:1": [RUN, final_kind("Facts from the PDF", "research")]})
+    assert state["draft"].startswith("Facts from the PDF") and state["tasks"]["goal"]["verified"] is False
+
+
+def test_the_checker_may_read_the_web(tmp_path, monkeypatch):
+    from waypost.swarm.tools import WorkspaceTools
+    monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda self, url, offset=0: json.dumps(
+        {"url": url, "status": 200, "content": "330 m"}))
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [final_kind("330 m [https://example.org/eiffel]", "research")],
+        "v:goal:1": [{"kind": "tool", "tool": "fetch_url", "arguments": {"url": "https://example.org/eiffel"}},
+                     evidence_verdict("330 m")]}, allow_network=True)
+    observation = state["records"]["v:goal:1"]["history"][1]["observation"]
+    assert "330 m" in observation and "read access" not in observation
+    assert state["tasks"]["goal"]["verified"] is True
+
+
+def test_sloppy_tool_actions_are_understood():
+    from waypost.swarm.models import Action
+    a = Action.model_validate({"tool": "read_file", "arguments": {"path": "x"}})
+    assert (a.kind, a.tool, a.arguments) == ("tool", "read_file", {"path": "x"})
+    b = Action.model_validate({"kind": "tool", "arguments": {"tool": "list_files", "arguments": {"path": "d"}}})
+    assert (b.tool, b.arguments) == ("list_files", {"path": "d"})
+    c = Action.model_validate({"kind": "tool", "arguments": {"name": "read_file", "path": "y"}})
+    assert (c.tool, c.arguments) == ("read_file", {"path": "y"})
+
+
+def test_a_checkers_python_runs_from_the_workspace_root(tmp_path):
+    from waypost.swarm.tools import WorkspaceTools
+    tools = WorkspaceTools(tmp_path, "artifacts/v/goal/1", allow_python=True, read_only=True)
+    assert "workspace root" in tools.describe(read_only=True)
+    assert "output directory" in WorkspaceTools(tmp_path, "artifacts/t/goal/1", allow_python=True).describe()
 
 # --------------------------------------------------------- web tools
 
@@ -381,21 +465,19 @@ def test_fetch_url_refuses_local_and_private_targets(tmp_path):
 
 def test_a_verdict_on_facts_without_evidence_is_thrown_away(tmp_path):
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [final_kind("330 m [https://example.org]", "research")],
-        "v:goal:1": [final("PROBLEMS: no evidence provided")],        # looked at nothing
-        "v:goal:1#2": [LOOK, final("VERIFIED")]})                      # second checker looks
+        "t:goal:1": [final_kind("330 m [https://example.org/eiffel]", "research")],
+        "v:goal:1": [final("VERIFIED")],        # looked at nothing
+        "v:goal:1#2": [LOOK, evidence_verdict("330 m")]})                      # second checker looks
     assert state["tasks"]["goal"]["verified"] is True and state["draft"].startswith("330 m")
     assert any(e["event"] == "verdict_without_evidence" for e in events)
-    assert "gathered no evidence" in backend.prompts["v:goal:1#2"][0] or True
+    assert "lacked valid evidence" in backend.systems["v:goal:1#2"]
 
 
-def test_a_json_answer_goes_back_for_readable_text(tmp_path):
-    state, backend, events = run(tmp_path, {
-        "t:goal:1": [final_kind('{"plan": [{"day": 1}]}', "write")],
-        "t:goal:2": [final_kind("День 1: Эрмитаж, 09:00-12:00", "write")],
-        "v:goal:2": [final("VERIFIED")]})
-    assert state["draft"].startswith("День 1") and any(e["event"] == "answer_not_readable" for e in events)
-    assert "readable text" in backend.prompts["t:goal:2"][0]
+def test_json_deliverable_is_allowed_when_accepted(tmp_path):
+    state,backend,events=run(tmp_path,{
+        "t:goal:1":[final_kind('{"plan": [{"day": 1}]}',"write")],
+        "v:goal:1":[final("VERIFIED")]})
+    assert state["status"] == "completed" and state["draft"].startswith('{"plan"')
 
 
 def test_a_cut_off_answer_always_goes_back(tmp_path):
@@ -407,7 +489,7 @@ def test_a_cut_off_answer_always_goes_back(tmp_path):
         "t:goal:1": [final_kind('План: Эрмитаж ≈ 700 ₽【{"id":0,', "write")],
         "t:goal:2": [final_kind("План: Эрмитаж 700 ₽. Итого 18 000 ₽.", "write")],
         "v:goal:2": [final("VERIFIED")]})
-    assert state["draft"].startswith("План: Эрмитаж 700") and any(e["event"] == "answer_cut_off" for e in events)
+    assert state["draft"].startswith("План: Эрмитаж 700") and any(e["event"] == "verify_failed" for e in events)
 
 
 def test_incomplete_work_is_not_delivered_after_two_checks_if_attempts_remain(tmp_path):
@@ -484,26 +566,112 @@ def test_router_puts_the_preferred_model_first_while_alive(tmp_path):
 
 def test_a_message_after_the_goal_is_done_continues_the_same_conversation(tmp_path):
     from waypost.swarm.store import RunStore
-    backend = Script({"t:goal:1": [write("game.py"), RUN, final("the game")],
-                      "t:goal2:1": [RUN, final("faster game")]})
-    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory)
-    assert engine.run("Tetris in python")["draft"].startswith("the game")
-    RunStore(tmp_path).update_control(message="make it faster")
-    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run(resume=True)
-    assert state["status"] == "completed" and state["draft"].startswith("faster game")
-    assert state["goal_id"] == "goal2" and state["tasks"]["goal2"]["goal"] == "make it faster"
-    brief = json.loads(backend.prompts["t:goal2:1"][0].split("\nOBSERVATIONS:")[0])
-    earlier = brief["earlier_in_this_conversation"]
-    assert earlier[0]["request"] == "Tetris in python" and earlier[0]["result"].startswith("the game")
-    assert any(f.endswith("game.py") for f in earlier[0]["files"])
-    events = [json.loads(l) for l in (tmp_path / "events.jsonl").read_text().splitlines()]
-    results = [e["text"] for e in events if e["event"] == "swarm_result"]
-    assert len(results) == 2 and results[0].startswith("the game") and results[1].startswith("faster game")
+    backend=Script({"t:goal:1":[write("story.txt","Story"),final("the story")],"v:goal:1":[final("VERIFIED")],
+                    "t:goal2:1":[final("shorter story")],"v:goal2:1":[final("VERIFIED")]})
+    engine=SwarmEngine(tmp_path,SwarmConfig(engine="swarm"),backend.factory)
+    assert engine.run("Write a story")["status"] == "completed"
+    RunStore(tmp_path).update_control(message="make it shorter")
+    state=SwarmEngine(tmp_path,backend_factory=backend.factory).run(resume=True)
+    assert state["status"] == "completed" and state["goal_id"] == "goal2"
+    brief=json.loads(backend.prompts["t:goal2:1"][0].split("\nOBSERVATIONS:")[0])
+    assert brief["earlier_in_this_conversation"][0]["result"] == "the story"
+    assert brief["earlier_in_this_conversation"][0]["files"]
 
 
 def test_a_message_while_the_goal_is_worked_on_is_a_correction(tmp_path):
     from waypost.swarm.store import RunStore
     RunStore(tmp_path).update_control(message="in Russian, please")
-    state, backend, events = run(tmp_path, {"t:goal:1": [final("42")], "v:goal:1": [final("VERIFIED")]})
+    state, backend, events = run(tmp_path, {"t:goal:1:rev1": [final("42")], "v:goal:1:rev1": [final("VERIFIED")]})
     assert "goal2" not in state["tasks"]
-    assert "in Russian, please" in backend.prompts["t:goal:1"][0]
+    assert "in Russian, please" in backend.prompts["t:goal:1:rev1"][0]
+
+
+# ------------------------------------------------- queue, verdicts, kinds
+
+
+def test_a_free_agent_takes_the_next_task_without_waiting_for_a_slow_one(tmp_path):
+    """Live: agents worked in pairs and each pair waited for its slower
+    member, so a third subtask sat idle behind a 5-minute one."""
+    import threading
+    import time
+
+    class Timed(Script):
+        def __init__(self, script):
+            super().__init__(script)
+            self.started, self.ended, self.lock = {}, {}, threading.Lock()
+
+        def ask(self, role, *args, **kwargs):
+            with self.lock:
+                self.started.setdefault(role, time.monotonic())
+            if role == "t:goal.a:1":
+                time.sleep(0.6)
+            try:
+                return super().ask(role, *args, **kwargs)
+            finally:
+                with self.lock:
+                    self.ended[role] = time.monotonic()
+
+    backend = Timed({
+        "t:goal:1": [split("a", "b", "c")],
+        "t:goal.a:1": [final("A")], "v:goal.a:1": [final("VERIFIED")],
+        "t:goal.b:1": [final("B")], "v:goal.b:1": [final("VERIFIED")],
+        "t:goal.c:1": [final("C")], "v:goal.c:1": [final("VERIFIED")],
+        "t:goal:2": [final("A B C")], "v:goal:2": [final("VERIFIED")]})
+    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", concurrency=2), backend.factory).run("Task")
+    assert state["status"] == "completed"
+    assert backend.started["t:goal.c:1"] < backend.ended["t:goal.a:1"]
+
+
+def test_untouched_tasks_go_before_rework(tmp_path):
+    from waypost.swarm.llm import Budget
+    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", memory=False))
+    engine.state = {"tasks": {}, "records": {}, "round": 1, "calls": 0, "board": []}
+    engine.budget = Budget(engine.config, engine.state, engine.store)
+    engine._new_task("deep_retry", "x", kind="write", depth=2)["attempts"] = 1
+    engine._new_task("fresh", "y", kind="write", depth=1)
+    assert [t["id"] for t in engine._ready_tasks()] == ["fresh", "deep_retry"]
+
+
+def test_a_checker_naming_no_problem_is_replaced_not_a_rejection(tmp_path):
+    """Live: a checker answered "PROBLEMS:" with nothing after it; that was
+    filed as "No verdict" and the work was sent back for rework."""
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [final("42")], "v:goal:1": [final("PROBLEMS:")], "v:goal:1#2": [final("VERIFIED")]})
+    assert state["status"] == "completed" and state["tasks"]["goal"]["attempts"] == 1
+    assert not any(e["event"] == "verify_failed" for e in events)
+    assert "gave no verdict" in backend.systems["v:goal:1#2"]
+
+
+def test_two_checkers_without_a_verdict_leave_the_work_unverified(tmp_path):
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [final("42")], "v:goal:1": [final("PROBLEMS:")], "v:goal:1#2": [final("PROBLEMS:")]})
+    goal = state["tasks"]["goal"]
+    assert goal["attempts"] == 1 and goal["assessment"] == "verification_unavailable"
+    assert not any(e["event"] == "verify_failed" for e in events)
+
+
+def _kind_checked(tmp_path, outcome_kind, files=()):
+    from waypost.swarm.llm import Budget
+    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", memory=False))
+    engine.state = {"tasks": {}, "records": {}, "round": 1, "calls": 0, "board": []}
+    engine.budget = Budget(engine.config, engine.state, engine.store)
+    task = engine._new_task("goal.fetch", "Download the ECB projections", kind="build")
+    task["attempts"] = 1
+    engine._artifacts_for = lambda key: list(files)
+    engine.state["records"]["t:goal.fetch:1"] = {}
+    checked = []
+    engine._verify = lambda task, kind, answer, files: checked.append(kind) or (True, [])
+    engine._on_final(task, {"kind": "final", "answer": "2.1% in 2026", "work_kind": outcome_kind},
+                     "t:goal.fetch:1", {})
+    return checked[0]
+
+
+def test_facts_found_under_a_build_label_are_checked_as_research(tmp_path):
+    """Live: "download the ECB forecast" was labelled build; the checker kept
+    demanding a program run and rejected the found figures three times."""
+    assert _kind_checked(tmp_path, "research") == "research"
+
+
+def test_a_build_task_that_wrote_code_is_still_checked_by_running_it(tmp_path):
+    assert _kind_checked(tmp_path, "research", files=["fetch.py"]) == "build"
+    assert _kind_checked(tmp_path / "b", "write") == "build"

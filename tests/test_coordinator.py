@@ -261,6 +261,14 @@ from pathlib import Path as _Path
 import pytest as _pytest
 
 _has_sandbox = _sys.platform == "darwin" and _os.access("/usr/bin/sandbox-exec", _os.X_OK)
+if _has_sandbox:
+    # The binary may exist while a containing sandbox forbids sandbox_apply.
+    # Do not mistake that for either a passing isolation test or a code bug.
+    import subprocess as _subprocess
+    _probe = _subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+                             capture_output=True, text=True, timeout=10)
+    if "sandbox_apply: Operation not permitted" in _probe.stderr:
+        _has_sandbox = False
 
 
 def _run_py(tmp_path, code):

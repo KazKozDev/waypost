@@ -6,6 +6,9 @@ execution."""
 from __future__ import annotations
 
 from html.parser import HTMLParser
+from html import unescape
+from datetime import datetime, timezone
+import hashlib
 import ipaddress
 import json
 import os
@@ -18,6 +21,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import xml.etree.ElementTree as ET
+
+from .evidence import file_hashes
 
 
 class _TextExtractor(HTMLParser):
@@ -27,8 +34,16 @@ class _TextExtractor(HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts, self.depth = [], 0
+        self.dates = {}
 
     def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta":
+            key = attrs.get("property", attrs.get("name", "")).lower()
+            if key in ("article:published_time", "datepublished", "date"):
+                self.dates["published_at"] = attrs.get("content")
+            elif key in ("article:modified_time", "datemodified", "last-modified"):
+                self.dates["modified_at"] = attrs.get("content")
         if tag in self.SKIP:
             self.depth += 1
         elif tag in ("p", "br", "li", "h1", "h2", "h3", "h4", "tr", "div"):
@@ -62,10 +77,16 @@ def _public_host(host: str) -> None:
 
 class WorkspaceTools:
     _write_lock = threading.RLock()
+    _cache_locks: dict[str, threading.Lock] = {}
+    _cache_guard = threading.Lock()
 
     def __init__(self, root: Path, output_prefix: str, allow_python: bool = False,
-                 allow_network: bool = False):
+                 allow_network: bool = False, read_only: bool = False):
         self.root = root.resolve()
+        # A checker reads others' files by their workspace paths (as
+        # read_file takes them), so its code runs from the workspace root: a
+        # live checker got FileNotFoundError on a path read_file had just read.
+        self.read_only = read_only
         self.output = self._path(output_prefix)
         self.output.mkdir(parents=True, exist_ok=True)
         # Where code keeps its mess, outside the deliverables: HOME, temp and
@@ -74,6 +95,7 @@ class WorkspaceTools:
         self.lib = self.root / ".lib"
         self.allow_python = allow_python
         self.allow_network = allow_network
+        self.request_timeout = 20.0
 
     def _path(self, name: str) -> Path:
         # "/artifacts/x" means the workspace's artifacts, not the disk root.
@@ -89,16 +111,26 @@ class WorkspaceTools:
             "write_file": {"path": "relative filename inside your output directory", "content": "UTF-8 text"},
         }
         if self.allow_python:
-            tools["run_python"] = {"code": "Python source; cwd is your output directory. Sandboxed: writes "
+            cwd = ("the workspace root (open files by their workspace paths)" if read_only
+                   else "your output directory")
+            tools["run_python"] = {"code": f"Python source; cwd is {cwd}. Sandboxed: writes "
                                            "only in your output directory; " + (
                                                "internet allowed (not localhost); `pip install <pkg>` goes "
                                                "to the swarm's shared library and is importable at once by "
                                                "every agent" if self.allow_network
                                                else "no network")}
+            tools["run_artifact"] = {"path": "workspace-relative Python deliverable to execute",
+                                     "tests_path": "optional Python test script; run after the deliverable"}
         if self.allow_network:
-            tools["web_search"] = {"query": "search the web; returns titles, URLs and snippets"}
+            tools["web_search"] = {"query": "search the web; returns titles, URLs and snippets",
+                                   "freshness": "how long a cached result may be reused: live (2 min), "
+                                                "news (15 min), reference (default, 1 h), stable (24 h); "
+                                                "it does not filter results by date",
+                                   "refresh": "true to bypass cache and recheck"}
             tools["fetch_url"] = {"url": "http(s) page to read as text (public sites only)",
-                                  "offset": "optional character offset for long pages"}
+                                  "offset": "optional character offset for long pages",
+                                  "freshness": "live, news, reference (default), or stable",
+                                  "refresh": "true to bypass cache and recheck"}
         if read_only:
             tools.pop("write_file")
         return json.dumps({"tools": tools, "your_output_directory": str(self.output.relative_to(self.root)),
@@ -115,6 +147,9 @@ class WorkspaceTools:
         return self._path(name)
 
     def execute(self, name: str, arguments: dict, timeout: float = 30) -> str:
+        self.request_timeout = min(20.0, max(0.01, timeout))
+        if self.read_only and name == "write_file":
+            raise ValueError("Reviewer only has read access")
         if name == "list_files":
             requested = arguments.get("path")
             # Default: your own directory — that is what you are working in.
@@ -170,14 +205,20 @@ class WorkspaceTools:
                 result["note"] = "other agents have a file with this name: " + ", ".join(others)
             return json.dumps(result)
         if name == "web_search" and self.allow_network:
-            return self._web_search(str(arguments.get("query", "")))
+            return self._cached_web("search", arguments, lambda: self._web_search(str(arguments.get("query", ""))))
         if name == "fetch_url" and self.allow_network:
-            return self._fetch_url(str(arguments.get("url", "")), int(arguments.get("offset", 0) or 0))
+            offset = int(arguments.get("offset", 0) or 0)
+            if offset < 0:
+                raise ValueError("offset must be nonnegative")
+            return self._cached_web("fetch", arguments, lambda: self._fetch_url(str(arguments.get("url", "")), offset))
+        if name == "run_artifact" and self.allow_python:
+            return self._run_artifact(arguments, min(timeout, 30))
         if name == "run_python" and self.allow_python:
             return self._python(arguments["code"], min(timeout, 30))
         raise ValueError(f"Unknown or disabled tool: {name}")
 
     SEARCH_URL = "https://html.duckduckgo.com/html/"
+    FALLBACK_SEARCH_URL = "https://www.bing.com/search"
     FETCH_LIMIT = 2_000_000
     _http: "httpx.Client | None" = None
 
@@ -196,7 +237,17 @@ class WorkspaceTools:
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 raise ValueError("Only http(s) URLs are allowed")
             _public_host(parsed.hostname)
-            response = self._client().get(url)
+            # Bound bytes while receiving them, not after allocating the body.
+            with self._client().stream("GET", url, timeout=self.request_timeout) as streamed:
+                body = bytearray()
+                for chunk in streamed.iter_bytes():
+                    body.extend(chunk[:max(0, self.FETCH_LIMIT + 1 - len(body))])
+                    if len(body) > self.FETCH_LIMIT:
+                        raise ValueError("Response exceeds the 2 MB fetch limit")
+                import httpx
+                headers = {k: v for k, v in streamed.headers.items() if k not in ("content-encoding", "content-length")}
+                response = httpx.Response(streamed.status_code, headers=headers,
+                                          content=bytes(body), request=streamed.request)
             if response.is_redirect and response.headers.get("location"):
                 url = urljoin(url, response.headers["location"])
                 continue
@@ -206,10 +257,49 @@ class WorkspaceTools:
     def _web_search(self, query: str) -> str:
         if not query.strip():
             raise ValueError("web_search needs a query")
-        _public_host(urlparse(self.SEARCH_URL).hostname)
-        response = self._client().post(self.SEARCH_URL, data={"q": query})
+        failures = []
+        try:
+            _public_host(urlparse(self.SEARCH_URL).hostname)
+            # freshness is how long a cached result may be reused, never a
+            # date filter: "live" used to send df=d (last 24 hours), and a
+            # search for central-bank forecasts returned market news instead
+            # of the bank's own page. Dates are checked from the sources.
+            params = {"q": query}
+            response = self._client().post(self.SEARCH_URL, data=params, timeout=self.request_timeout)
+            if response.status_code != 200:
+                raise ValueError("rate_limited" if response.status_code == 429 else f"http_{response.status_code}")
+            page = response.text
+            if any(x in page.lower() for x in ("anomaly.js", "captcha", "challenge-form")):
+                raise ValueError("blocked")
+            results = self._parse_search(page)
+            if results:
+                return json.dumps({"query": query, "status": "ok", "provider": "duckduckgo", "results": results})
+            failures.append({"provider": "duckduckgo", "status": "empty" if "no results" in page.lower() else "parse_error"})
+        except Exception as exc:
+            failures.append({"provider": "duckduckgo", "status": str(exc)[:200]})
+        # Independent best-effort channel; its failure is never represented as
+        # a successful empty search. No credentials or local service required.
+        try:
+            from urllib.parse import urlencode
+            _, response = self._get(self.FALLBACK_SEARCH_URL + "?" + urlencode({"q": query, "format": "rss"}))
+            if response.status_code != 200:
+                raise ValueError("rate_limited" if response.status_code == 429 else f"http_{response.status_code}")
+            root = ET.fromstring(response.content)
+            if root.tag != "rss":
+                raise ValueError("parse_error")
+            results = [{"title": item.findtext("title", ""), "url": item.findtext("link", ""),
+                        "snippet": item.findtext("description", "")[:300],
+                        "published_at": item.findtext("pubDate")}
+                       for item in root.findall("./channel/item")[:8]]
+            return json.dumps({"query": query, "status": "ok" if results else "empty", "provider": "bing_rss",
+                               "results": results, "fallback_reasons": failures}, ensure_ascii=False)
+        except Exception as exc:
+            failures.append({"provider": "bing_rss", "status": str(exc)[:200]})
+        status = "rate_limited" if any(f["status"] == "rate_limited" for f in failures) else "unavailable"
+        return json.dumps({"query": query, "status": status, "results": [], "errors": failures}, ensure_ascii=False)
+
+    def _parse_search(self, page: str) -> list[dict]:
         results = []
-        page = response.text
         anchors = list(re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', page, re.S))
         for i, match in enumerate(anchors[:8]):
             href = match.group(1)
@@ -220,27 +310,105 @@ class WorkspaceTools:
             snippet = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', page[match.end():end], re.S)
 
             def strip(s):
-                return re.sub(r"<[^>]+>", "", s or "").strip()
+                return unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
             results.append({"title": strip(match.group(2)), "url": href,
                             "snippet": strip(snippet.group(1) if snippet else "")[:300]})
-        return json.dumps({"query": query, "results": results}, ensure_ascii=False)
+        return results
 
     def _fetch_url(self, url: str, offset: int = 0) -> str:
         final_url, response = self._get(url)
+        fetched_at = datetime.now(timezone.utc).isoformat()
         kind = response.headers.get("content-type", "").lower()
         body = response.content[: self.FETCH_LIMIT]
+        if response.status_code != 200:
+            return json.dumps({"url": final_url, "requested_url": url, "status": response.status_code,
+                               "error": "rate_limited" if response.status_code == 429 else "http_error"})
         if "pdf" in kind or final_url.lower().endswith(".pdf"):
             return json.dumps({"url": final_url, "status": response.status_code, "note":
                                "PDF: download and read it with run_python (pip install pypdf)."})
         text = body.decode(response.encoding or "utf-8", errors="replace")
+        dates = {}
         if "html" in kind or text.lstrip().lower().startswith(("<!doctype", "<html")):
             parser = _TextExtractor()
             parser.feed(text)
+            dates = parser.dates
+            # JSON-LD is removed from readable text, but its dates are useful.
+            for field, key in (("datePublished", "published_at"), ("dateModified", "modified_at")):
+                match = re.search(r'"' + field + r'"\s*:\s*"([^"]+)"', text)
+                if match:
+                    if key in dates and dates[key] != match.group(1):
+                        dates["date_conflict"] = True
+                    dates.setdefault(key, match.group(1))
             text = parser.text()
         chunk = text[offset:offset + 20000]
-        return json.dumps({"url": final_url, "status": response.status_code, "content": chunk,
-                           "total_chars": len(text), "offset": offset}, ensure_ascii=False)
+        return json.dumps({"url": final_url, "requested_url": url, "status": response.status_code, "content": chunk,
+                           "total_chars": len(text), "offset": offset, "fetched_at": fetched_at,
+                           "published_at": dates.get("published_at"), "modified_at": dates.get("modified_at"),
+                           "date_conflict": dates.get("date_conflict", False),
+                           "date_basis": "publisher_metadata" if dates else "unknown",
+                           "content_hash": hashlib.sha256(text.encode()).hexdigest(),
+                           "cache_control": response.headers.get("cache-control", "")}, ensure_ascii=False)
+
+    def _cached_web(self, kind: str, arguments: dict, loader) -> str:
+        freshness = arguments.get("freshness", "reference")
+        ttl = {"live": 120, "news": 900, "reference": 3600, "stable": 86400}.get(freshness)
+        if ttl is None:
+            raise ValueError("Unknown freshness class")
+        identity = {k: v for k, v in arguments.items() if k != "refresh"}
+        key = hashlib.sha256(json.dumps([kind, identity], sort_keys=True).encode()).hexdigest()
+        cache = self.root / ".web-cache"
+        path = cache / (key + ".json")
+        with self._cache_guard:
+            lock = self._cache_locks.setdefault(str(path), threading.Lock())
+        with lock:
+            if not arguments.get("refresh"):
+                try:
+                    saved = json.loads(path.read_text())
+                    if time.time() < saved["expires_at"]:
+                        return json.dumps({**saved["data"], "cache_hit": True}, ensure_ascii=False)
+                except (OSError, ValueError, KeyError):
+                    pass
+            data = json.loads(loader())
+            data.setdefault("fetched_at", datetime.now(timezone.utc).isoformat())
+            data["freshness_class"] = freshness
+            data["cache_hit"] = False
+            # A refresh that failed or is no longer cacheable must not leave
+            # an older successful entry available for the next caller.
+            path.unlink(missing_ok=True)
+            control = data.get("cache_control", "").lower()
+            # Conservative application cache: respect origin restrictions.
+            match = re.search(r"(?:s-maxage|max-age)\s*=\s*(\d+)", control)
+            if match:
+                ttl = min(ttl, int(match.group(1)))
+            if data.get("status") in (200, "ok") and not any(x in control for x in ("no-store", "no-cache", "private")):
+                cache.mkdir(exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"expires_at": time.time() + ttl, "data": data}, ensure_ascii=False))
+                tmp.replace(path)
+            return json.dumps(data, ensure_ascii=False)
+
+    def _run_artifact(self, arguments: dict, timeout: float) -> str:
+        path = self._resolve(arguments["path"])
+        test = self._resolve(arguments["tests_path"]) if arguments.get("tests_path") else None
+        paths = [path] + ([test] if test else [])
+        for item in paths:
+            if not item.is_relative_to(self.root) or not item.is_file() or item.suffix != ".py":
+                raise ValueError("run_artifact requires an existing Python file in the workspace")
+        names = [str(item.relative_to(self.root)) for item in paths]
+        before = file_hashes(self.root, names)
+        code = "import runpy, sys, os\n"
+        for item in paths:
+            code += f"os.chdir({str(item.parent)!r})\nsys.path.insert(0, {str(item.parent)!r})\nsys.argv = [{str(item)!r}]\n"
+            code += (f"try:\n    runpy.run_path({str(item)!r}, run_name='__main__')\n"
+                     "except SystemExit as exc:\n    if exc.code not in (None, 0): raise\n")
+        code += "print('ARTIFACT_EXECUTION_OK')\n"
+        result = json.loads(self._python(code, timeout))
+        if file_hashes(self.root, names) != before:
+            result.update(exit_code=1, error="Artifact changed during execution")
+        if result.get("exit_code") == 0 and not result.get("timed_out"):
+            result["artifact_hashes"] = before
+        return json.dumps(result)
 
     SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -297,7 +465,7 @@ class WorkspaceTools:
                 + code)
         command = [self.SANDBOX_EXEC, "-p", self._sandbox_profile(), sys.executable, "-I", "-c", code]
         with tempfile.TemporaryFile() as output:
-            proc = subprocess.Popen(command, cwd=self.output,
+            proc = subprocess.Popen(command, cwd=self.root if self.read_only else self.output,
                                     env=env, stdout=output, stderr=subprocess.STDOUT,
                                     start_new_session=True)
             timed_out = False

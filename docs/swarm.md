@@ -7,36 +7,27 @@ This is an optional module; installing/running the router does not start a swarm
 
 ## Topology
 
-```mermaid
-flowchart TD
-    Task[Task and input files] --> Supervisor[Supervisor: dependency graph]
-    Supervisor --> Workers[Specialists: concurrent ready tasks]
-    Workers --> Progress[Progress agent: evidence and stagnation]
-    Progress -->|continue| Synthesis[Final deliverable]
-    Progress -->|replan| Supervisor
-    Synthesis --> Audit[Independent artifact audit]
-    Audit --> Verdict{Acceptance criteria met?}
-    Verdict --> Progress
-    Progress -->|accepted| Result[Completed result]
-    Verdict -->|No| Repair[Repair graph]
-    Repair --> Workers
-    Progress -->|user guidance needed| Partial[Needs attention]
-```
+The default `swarm` engine coordinates through a task board. An agent can
+execute, split a compound task immediately, or identify a conflict. Only
+accepted dependencies unlock consumers. A parent may inspect unsuccessful
+children and attempt a repair, but the final result still requires review.
 
-The supervisor chooses specialties, instructions, dependencies and acceptance
-criteria for each task. A graph wave executes up to `concurrency` specialists
-at once. Downstream tasks receive dependency answers. Workers can inspect files,
-write deliverables and optionally run Python. The synthesizer produces the answer;
-a separate read-only agent audits it; a verdict agent either accepts it or builds
-a repair graph. An independent progress agent examines work, artifacts, and
-review findings, and can redirect, replan, or request user guidance. Repeated
-invalid structured output and unchanged failed reviews trigger deterministic
-stagnation checks as well. Original acceptance criteria survive repair rounds.
+Checkers use tools and link research, numerical and code conclusions to
+actual observations. A code check uses `run_artifact` to execute a named file
+inside the OS sandbox and records its content hash. A successful unrelated
+Python command is not a build verification. Source checks must open every
+cited URL and quote evidence from successful fetches. Semantic support and
+coverage remain model judgments; this is not a mathematical proof of truth.
 
-Swarms supplies the actual `Agent` execution and prompt handling. Waypost's
-engine owns graph scheduling, the structured action/tool loop, validation,
-checkpointing and optional budgets. It does not use the hosted Swarms API or require a
-Swarms API key. Framework telemetry is disabled before importing Swarms.
+`done` means accepted. Unavailable or rejected verification yields `partial`;
+missing or unsuccessful required dependencies yield `blocked`. A run is
+`completed` only when its goal was accepted. Partial work remains available
+in the UI and result file without receiving a positive learning signal.
+
+The previous `coordinator` and `pipeline` engines are still available for
+existing checkpoints and comparisons. Their legacy phase behavior is unchanged.
+Swarms supplies Agent execution; Waypost owns scheduling, tools, verification,
+checkpointing and budgets. No hosted Swarms service or API key is required.
 
 ## Install and run
 
@@ -79,15 +70,14 @@ For numerical/data tasks, supply files and optionally allow Python:
 waypost-swarm run \
   --task 'Analyze sales.csv, check totals and missing values, write a report with reproducible calculations and a CSV of results.' \
   --input sales.csv \
-  --allow-python \
   --run-dir var/swarm/sales-analysis
 ```
 
-`--allow-python` runs model-generated code **as your OS user**, with a 30-second
-per-command timeout and captured output. It is not a sandbox: code can access
-the filesystem and network. Use a container/VM for untrusted tasks. Without the
-flag, only bounded file listing/reading and per-agent file writing are available.
-The reviewer has only listing/reading tools, even if Python is enabled.
+Python and public internet tools are enabled by default; use `--no-python`
+or `--no-network` to disable them. Python requires macOS Seatbelt and fails
+closed if the OS sandbox cannot start. The checker cannot write deliverables.
+Each agent has its own output and scratch directories and a shared package
+library. Network access remains an explicit capability of the run.
 
 ### Configuration
 
@@ -95,15 +85,16 @@ The reviewer has only listing/reading tools, even if Python is enabled.
 waypost-swarm run --task-file task.txt \
   --base-url http://127.0.0.1:8080/v1 \
   --model auto --privacy strict --concurrency 1 \
-  --max-tokens 4096 \
+  --max-tokens 1536 \
   --request-timeout 310
 ```
 
-Overall task, round, step, call, and wall-time limits are **unset by default**.
-You can add `--max-tasks`, `--max-rounds`, `--max-steps`, `--max-calls`, or
-`--max-seconds` when a particular run needs an explicit cap. The progress agent
-and stagnation checks govern autonomous continuation; they cannot guarantee
-that every subtle semantic loop will be detected.
+Defaults: 64 tasks, 40 actions per agent attempt, 200 LLM calls, and
+1,800 seconds per run. `max_rounds` remains unset for legacy engines. CLI
+`--max-tasks`, `--max-steps`, `--max-calls`, and `--max-seconds` override defaults;
+the Python API also accepts explicit `None` for an unlimited budget. Old
+checkpoints retain their saved limits. These are execution limits, not a
+measured dollar budget, and the wall-time limit is cooperative.
 
 - `WAYPOST_BASE_URL` sets the CLI default endpoint.
 - `WAYPOST_API_KEY` is optional, for a protected router deployment; the default
@@ -115,7 +106,10 @@ that every subtle semantic loop will be detected.
   session ID, JSON output mode and a unique idempotency key.
 - `max_calls` counts requests to Waypost, including invalid-output correction
   attempts. It does not count internal provider retries or measure dollar cost.
-- `max_tokens` caps requested output tokens per call, not total prompt tokens.
+- `max_tokens` caps requested output tokens per call, not total prompt tokens
+  (default 1536). The router reserves prompt + `max_tokens` against a provider's
+  tokens-per-minute limit, so a large value excludes small-TPM providers such as
+  Groq. A cut-off answer is retried once with twice the room.
 - Time is checked between steps and used to bound HTTP/tool timeouts. It is a
   cooperative budget, not a hard process-kill deadline; an in-flight HTTP call
   can exceed the remaining wall time. Elapsed time and call counts persist on resume.
@@ -151,7 +145,9 @@ waypost-swarm resume var/swarm/sales-analysis --acknowledge-interrupted-tools
 This records an unknown outcome and asks the agent to inspect before repeating
 work. It does **not** guarantee exactly-once external effects.
 
-`completed` means the model reviewer accepted the result. `needs_attention`
+`completed` means the model reviewer accepted the result. In the default swarm,
+`partial` means some work was returned but the goal was not accepted; the
+assessment records rejected, unavailable verification, or blocked dependencies. `needs_attention`
 means the progress checks need user guidance (or an explicitly configured round
 limit was reached); `budget_exhausted` means an optional call/step/time limit
 was hit. `failed`, `interrupted`, and `needs_attention` runs can be resumed,
@@ -165,13 +161,27 @@ The journal and checkpoints contain task/file contents; keep the run directory p
 
 - Autonomous planning, local document/code generation, supplied-file analysis,
   synthesis and iterative review.
-- No built-in browser, web search, email, deployment, MCP or distributed workers.
-  The default tools cannot research live sources or perform external actions.
+- Public web search and page fetching are available. Search uses DuckDuckGo
+  HTML with a best-effort Bing RSS fallback; upstream format changes or blocks
+  are reported explicitly, not treated as an empty successful search. No full
+  browser, email, deployment, MCP or distributed workers are built in.
+- Shared per-run web cache: live 2 minutes, news 15 minutes, reference 1 hour,
+  stable 24 hours. Tools accept `freshness` (cache lifetime only; search
+  results are never filtered by date) and `refresh`. Origin no-store,
+  no-cache and private directives prevent caching; max-age can shorten TTL.
+  A failed forced refresh removes the old entry. Fetch dates, publisher dates,
+  metadata conflicts and content hashes are separate fields. An unchanged or
+  recently fetched page does not prove the underlying news is current.
+- Research and decision task answers are not memoized. Other accepted,
+  independent work can be reused within the same turn and parent only while
+  inputs, requirements and artifact hashes match (maximum 24 hours). Dependent
+  work and transient dead ends are not memoized.
 - Review is LLM-based and can be wrong. This is a runnable initial engine, not a
   guarantee that arbitrary complex tasks will be solved correctly.
 - Text inputs only; file reads are bounded to 2 MB, with 20,000-character pages.
-  Dependency summaries in synthesis are bounded to 8,000 characters per result;
-  complete tool history/answers remain in the checkpoint. Very large tasks should
+  Board summaries are bounded; `read_task_result` retrieves full task answers,
+  and `read_observation` retrieves earlier tool evidence. A working summary and
+  evidence index persist outside the recent-history window. Very large tasks should
   be split or use explicit artifacts to avoid context-window overflow.
 - Python dependencies/tools are those installed in the active environment.
 
@@ -189,7 +199,7 @@ print(state["status"], state.get("draft"))
 
 ```bash
 pip install -e '.[dev,swarm]'
-python -m pytest tests/test_swarm.py -q
+python -m pytest tests/test_stigmergy.py tests/test_swarm_hardening.py tests/test_swarm.py -q
 python -m pytest -q
 ```
 

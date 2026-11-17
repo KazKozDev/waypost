@@ -33,12 +33,13 @@ def main(argv=None):
     run.add_argument("--model", default="auto")
     run.add_argument("--privacy", choices=["normal", "strict"], default="normal")
     run.add_argument("--concurrency", type=int, default=2)
-    run.add_argument("--max-calls", type=int, default=None, help="Optional safety cap; unlimited by default")
+    run.add_argument("--max-calls", type=int, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
     run.add_argument("--max-rounds", type=int, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-steps", type=int, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-tasks", type=int, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-seconds", type=float, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-tokens", type=int, default=4096)
+    run.add_argument("--max-steps", type=int, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
+    run.add_argument("--max-tasks", type=int, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
+    run.add_argument("--max-seconds", type=float, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
+    run.add_argument("--max-tokens", type=int, default=argparse.SUPPRESS,
+                     help="Output cap per call; uses the SwarmConfig default")
     run.add_argument("--request-timeout", type=float, default=1500)
     run.add_argument("--no-python", dest="allow_python", action="store_false",
                      help="Forbid running Python (on by default, inside the OS sandbox)")
