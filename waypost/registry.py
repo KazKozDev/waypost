@@ -386,19 +386,30 @@ class Registry:
                 updated += 1
         return updated
 
-    def note_plan(self, o: Offering, stated: dict[str, int]) -> list[str]:
-        """A key stated its limits. Within the manifest's (the free plan)
-        on every limit both name, the provider's list-priced models are
-        free; above any of them, paid. Returns the keys that changed."""
+    @staticmethod
+    def plan_from_limits(o: Offering, stated: dict[str, int]) -> bool | None:
+        """Within the manifest's limits (the free plan) on every limit both
+        name: True, the key is on the free plan; above any: False. None
+        when the provider is not list-priced or nothing comparable came."""
         if not o.list_prices:
-            return []
+            return None
         declared = {"rpm": o.limit_rpm, "rpd": o.limit_rpd, "tpm": o.limit_tpm}
-        compared = [(v, declared[n]) for n, v in stated.items() if declared.get(n)]
+        compared = [(v, lim) for n, v in stated.items() if (lim := declared.get(n))]
         if not compared:
+            return None
+        return all(v <= limit for v, limit in compared)
+
+    def note_plan(self, o: Offering, stated: dict[str, int]) -> list[str]:
+        """A key stated its limits: its plan decides whether the provider's
+        list-priced models are free. Returns the keys that changed."""
+        on_free = self.plan_from_limits(o, stated)
+        if on_free is None:
             return []
-        on_free = all(v <= limit for v, limit in compared)
+        return self.apply_plan(o.provider, on_free)
+
+    def apply_plan(self, provider: str, on_free: bool) -> list[str]:
         changed = [m.key for m in self._offerings.values()
-                   if m.provider == o.provider and m.note_plan(on_free)]
+                   if m.provider == provider and m.note_plan(on_free)]
         for key in changed:
             log.warning("pricing %s: %s/plan (stated limits)", key,
                         "free" if on_free else "paid")

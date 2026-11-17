@@ -71,6 +71,7 @@ from .experiment import Arm, Experiment, ExperimentRegistry, compare as compare_
 from .feedback import FeedbackCollector
 from .latency import LatencyTracker
 from .neighbors import NeighborIndex
+from .plans import PlanStore
 from .ratelimit import RateGovernor, limits_from_headers
 from .selfupdate import ProbeTriggers, RegistryReloader, collect_triggers
 from .probe import apply_to_registry, latest as latest_probes
@@ -261,6 +262,10 @@ async def lifespan(app: FastAPI):
     if probes := latest_probes(settings.db_path):
         applied = apply_to_registry(registry, probes)
         log.info("probe: applied to %d offerings", applied)
+    # A key's plan, learned from an earlier run, before discovery reads
+    # list prices and takes a free-plan key for a paying one.
+    plan_store = PlanStore(settings.db_path)
+    plan_store.restore(registry)
 
     if settings.free_only:
         paid = [o for o in registry.usable() if not o.free]
@@ -309,7 +314,11 @@ async def lifespan(app: FastAPI):
     # list-priced provider they also show whether the key pays.
     def on_limits(o, api_key, headers):
         rate_governor.on_headers(o, api_key, headers)
-        registry.note_plan(o, limits_from_headers(o.provider, headers))
+        stated = limits_from_headers(o.provider, headers)
+        on_free = registry.plan_from_limits(o, stated)
+        if on_free is not None:
+            plan_store.record(o.provider, api_key, on_free)
+            registry.apply_plan(o.provider, on_free)
 
     adapter.on_limits = on_limits
 

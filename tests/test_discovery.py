@@ -363,3 +363,52 @@ def test_a_provider_without_list_prices_ignores_stated_limits():
     registry = Registry([o])
     assert registry.note_plan(o, {"rpm": 2}) == []
     assert o.free is False
+
+
+def _groq_keyed(monkeypatch, *keys):
+    for i, k in enumerate(keys):
+        monkeypatch.setenv("WP_TEST_GROQ" + ("" if i == 0 else f"_{i + 1}"), k)
+    o = Offering(provider="groq", model_id="gpt-oss-20b", base_url="https://g/v1",
+                 api_key_env="WP_TEST_GROQ", list_prices=True,
+                 limit_rpd=1000, limit_tpm=8000)
+    return o, Registry([o])
+
+
+@pytest.mark.asyncio
+async def test_a_free_plan_survives_a_restart(tmp_path, monkeypatch):
+    """Live: after every restart discovery read Groq's list prices and every
+    Groq model was paid until a chat call happened to reach Groq."""
+    from waypost.plans import PlanStore
+
+    db = tmp_path / "r.db"
+    PlanStore(db).record("groq", "gsk_one", True)  # the previous run
+    o, registry = _groq_keyed(monkeypatch, "gsk_one")
+    PlanStore(db).restore(registry)  # startup, before discovery
+    await discover_provider(FakeAdapter(LISTED), registry, o)
+    assert o.free is True
+
+
+@pytest.mark.asyncio
+async def test_an_unseen_key_is_not_assumed_free(tmp_path, monkeypatch):
+    from waypost.plans import PlanStore
+
+    db = tmp_path / "r.db"
+    PlanStore(db).record("groq", "gsk_one", True)
+    o, registry = _groq_keyed(monkeypatch, "gsk_one", "gsk_new")
+    PlanStore(db).restore(registry)
+    await discover_provider(FakeAdapter(LISTED), registry, o)
+    assert o.free is False  # the new key may pay: paid beats free
+
+
+def test_a_paid_plan_is_remembered_and_the_key_is_not_stored(tmp_path, monkeypatch):
+    import sqlite3
+
+    from waypost.plans import PlanStore
+
+    db = tmp_path / "r.db"
+    PlanStore(db).record("groq", "gsk_secret", False)
+    o, registry = _groq_keyed(monkeypatch, "gsk_secret")
+    PlanStore(db).restore(registry)
+    assert o.free is False and o.free_source == "plan"
+    dump = "\n".join(sqlite3.connect(db).iterdump())
+    assert "gsk_secret" not in dump

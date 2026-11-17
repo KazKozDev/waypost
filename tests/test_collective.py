@@ -707,3 +707,17 @@ def test_probe_dead_models_do_not_take_ladder_rungs(tmp_path):
     assert [c.offering.model_id for c in router.plan(req, classify_l0(req))] == ["gemma-27b"]
     alive.dead_streak = 1  # nothing alive: the dead are tried rather than refusing
     assert router.plan(req, classify_l0(req))
+
+
+def test_an_exhausted_gemini_quota_waits_for_the_reset_google_states():
+    """Gemini's daily 429 says exactly when the quota returns; retrying it
+    every hour cost a refused call per model until then."""
+    from waypost.providers.openai_compat import Verdict, classify_error
+    body = ('[{"error": {"code": 429, "message": "Quota exceeded ... requests per day limit '
+            'exceeded on Free Tier.", "status": "RESOURCE_EXHAUSTED", "details": [{"@type": '
+            '"type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "71486s"}]}}]')
+    err = classify_error(429, body)
+    assert err.verdict is Verdict.SWITCH and err.retry_after_s == 71486.0
+    minute = body.replace("71486s", "30s").replace("per day", "per minute")
+    # A short stated wait keeps the usual one-minute floor.
+    assert classify_error(429, minute).retry_after_s == 60.0

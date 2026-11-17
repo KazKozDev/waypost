@@ -80,6 +80,8 @@ def parse_retry_after(value: str | None, default: float = 60.0) -> float:
 
 _RESET = re.compile(r'x-ratelimit-reset"?\s*[:=]\s*"?(\d+(?:\.\d+)?)', re.IGNORECASE)
 _DAILY = ("per-day", "per day", "per_day", "daily", "requests per day", "rpd")
+# Google RetryInfo in a 429 body: the exact wait, e.g. "retryDelay": "71486s".
+_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
 
 
 def quota_reset_s(body: str, headers: httpx.Headers | None = None) -> float | None:
@@ -134,6 +136,10 @@ def classify_error(
             retry_after = 86400.0
         elif reset is not None:
             retry_after = max(retry_after, reset)
+        elif (delay := _RETRY_DELAY.search(body)) is not None:
+            # Gemini states when its quota comes back. Its exhausted daily
+            # quota otherwise cost a refused call every hour until reset.
+            retry_after = max(retry_after, min(float(delay.group(1)), 86_400.0))
         elif any(w in low for w in _DAILY):
             # A daily quota with no reset stated: an hour, not a minute.
             retry_after = max(retry_after, 3600.0)
