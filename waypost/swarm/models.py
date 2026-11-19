@@ -14,6 +14,11 @@ class SwarmConfig(StrictModel):
     model: str = "auto"
     privacy: Literal["normal", "strict"] = "normal"
     concurrency: int = Field(default=2, ge=1, le=16)
+    # With adaptive concurrency the number of agents at work follows what the
+    # router says it can serve now (/v1/capacity), up to max_concurrency;
+    # concurrency is used when the router cannot tell.
+    adaptive_concurrency: bool = True
+    max_concurrency: int = Field(default=5, ge=1, le=16)
     max_tasks: int | None = Field(default=64, ge=1)
     max_rounds: int | None = Field(default=None, ge=1)
     max_steps: int | None = Field(default=40, ge=1)
@@ -25,6 +30,9 @@ class SwarmConfig(StrictModel):
     max_tokens: int = Field(default=1536, ge=256, le=32768)
     request_timeout: float = Field(default=1500, gt=0)
     max_seconds: float | None = Field(default=1800, gt=0)
+    # One task's own clock (attempts, repairs and checks together). None: a
+    # share of max_seconds, so one slow source cannot eat the whole run.
+    task_seconds: float | None = Field(default=None, gt=0)
     # On by default: a swarm that cannot run its code can only claim it works.
     # Execution requires the OS sandbox (see tools.py).
     allow_python: bool = True
@@ -91,6 +99,10 @@ class EvidenceReference(StrictModel):
 
 
 class CheckedClaim(StrictModel):
+    entry_id: int | None = Field(default=None, ge=1)
+    verdict: Literal["confirmed", "disputed"] | None = None
+    reason: str = Field(default="", max_length=2000)
+    depends_on_entries: list[int] = Field(default_factory=list)
     claim: str = Field(min_length=1)
     evidence: list[EvidenceReference] = Field(min_length=1)
 

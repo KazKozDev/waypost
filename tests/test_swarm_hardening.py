@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from waypost.swarm import SwarmConfig, SwarmEngine
-from waypost.swarm.evidence import evidence_errors, file_hashes
+from waypost.swarm.evidence import evidence_errors, file_hashes, observations, source_attachment
 from waypost.swarm.llm import Answer, Budget, RunInterrupted
 from waypost.swarm.models import Action
 from waypost.swarm.tools import WorkspaceTools
@@ -93,6 +93,38 @@ def test_research_acceptance_requires_matching_opened_source(tmp_path, monkeypat
     assert state["status"] == "completed"
     assert state["tasks"]["goal"]["assessment"] == "accepted"
     assert state["kind_stats"]["swarm-research"]["llama"]["ok"] == 1
+
+
+def test_reread_attachment_uses_only_the_visible_part_of_a_fetched_page():
+    page = {"url": "https://example.org/source", "status": 200, "content": "first and second"}
+    record = {"history": [
+        {"action": tool("fetch_url", url=page["url"])},
+        {"observation_id": "obs-1", "observation": json.dumps(page)},
+        {"action": tool("read_observation", observation_id="obs-1", offset=10)},
+        {"observation_id": "obs-2", "observation": json.dumps(
+            {"observation_id": "obs-1", "offset": 10, "content": "second"})},
+        {"action": tool("read_file", path="fake-page.json")},
+        {"observation_id": "obs-3", "observation": json.dumps(page)}]}
+    available = observations(record)
+    assert source_attachment(available, "obs-2", "second")["url"] == page["url"]
+    for obs, excerpt in [("obs-2", "first"), ("obs-2", "invented"), ("obs-3", "second")]:
+        with pytest.raises(ValueError):
+            source_attachment(available, obs, excerpt)
+
+
+def test_source_address_is_metadata_and_still_requires_a_real_passage(tmp_path):
+    url = "https://example.org/source"
+    def checked(text, excerpt):
+        return {"claim": text, "evidence": [{"observation_id": "obs-1", "excerpt": excerpt}]}
+    claims = [checked("Source address", url)]
+    record = {"history": [{"action": tool("fetch_url", url=url)}, {"observation_id": "obs-1",
+               "observation": json.dumps({"url": url, "status": 200, "content": "The value is 42."})}],
+              "outcome": {"checked_claims": claims}}
+    assert evidence_errors(record, "research", f"42 ({url})", tmp_path, [])
+    claims.append(checked("The value is 42", "The value is 42."))
+    assert not evidence_errors(record, "research", f"42 ({url})", tmp_path, [])
+    claims[0] = checked("Source address", "https://other.example/source")
+    assert evidence_errors(record, "research", f"42 ({url})", tmp_path, [])
 
 
 def test_checker_resume_reuses_worker_output_and_finishes_check(tmp_path):
@@ -390,3 +422,146 @@ def test_the_service_shows_each_task_with_its_status_and_model(tmp_path):
     ecb=tasks["goal.ecb"]
     assert (ecb["status"],ecb["phase"],ecb["attempts"],ecb["model"],ecb["parent"]) == (
         "claimed","verifying",2,"groq/qwen","goal")
+
+
+def test_board_build_requires_checker_execution_of_same_program_and_tests(tmp_path, monkeypatch):
+    from waypost.swarm import claims
+
+    monkeypatch.setattr(WorkspaceTools, "_python", lambda *args: json.dumps(
+        {"exit_code": 0, "output": "42\nARTIFACT_EXECUTION_OK"}))
+    path = "artifacts/t/goal/1/main.py"
+    tests = "artifacts/t/goal/1/test_main.py"
+    engine, _, state = execute(tmp_path, {
+        "t:goal:1": [tool("write_file", path="main.py", content="print(42)"),
+                     tool("write_file", path="test_main.py", content="assert 6*7 == 42"),
+                     tool("run_artifact", path=path, tests_path=tests),
+                     final("The result is 42", work_kind="build", checked_claims=[claim(obs="obs-3")])],
+        "v:goal:1": [tool("read_board_source", entry_id=1), final("VERIFIED", checked_claims=[claim()])],
+        "v:goal:1#2": [tool("run_artifact", path=path, tests_path=tests),
+                       final("VERIFIED", checked_claims=[claim()])]})
+    assert state["status"] == "completed"
+    entry = state["board"][0]
+    assert entry["receipt"]["checker"] == "v:goal:1#2"
+    assert set(entry["source"]["artifact_hashes"]) == {path, tests}
+    (engine.store.workspace / tests).write_text("assert False")
+    assert claims.current_claims(state["board"], "goal", 0, engine.store.workspace)[0]["status"] == "pending"
+
+
+def test_changing_a_claim_invalidates_only_the_dependent_conclusions():
+    from waypost.swarm.claims import publish
+
+    board = []
+    def add(text, **kw):
+        return publish(board, "goal", 0, "author", text, [{"url": "https://example.org", "content": text}], **kw)
+    original = add("value")
+    independent = add("separate")
+    total = add("total", dependencies=[original["id"]])
+    conclusion = add("conclusion", dependencies=[total["id"]])
+    for entry in board:
+        entry.update(status="confirmed", receipt={"checker": "independent"})
+    add("corrected value", entry_id=original["id"])
+    assert independent["status"] == "confirmed"
+    assert all(e["status"] == "pending" for e in (original, total, conclusion))
+    assert original["history"][0]["sources"][0]["content"] == "value"
+
+
+def test_agents_can_comment_and_read_multiple_passages_on_one_claim(tmp_path, monkeypatch):
+    url = "https://example.org/report"
+    monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda *args: json.dumps(
+        {"status": 200, "url": url, "content": "42 in table; 42 in annex"}))
+    _, _, state = execute(tmp_path, {
+        "t:goal:1": [tool("fetch_url", url=url),
+                     tool("board_post", kind="fact", text="The result is 42", observation_id="obs-1",
+                          excerpt="42 in table"),
+                     final(f"The result is 42 ({url})", work_kind="research")],
+        "v:goal:1": [tool("fetch_url", url=url),
+                     tool("board_post", kind="fact", entry_id=1, text="See annex too",
+                          observation_id="obs-1", excerpt="42 in annex"),
+                     tool("read_board_source", entry_id=1, source_index=1),
+                     final("VERIFIED", checked_claims=[claim("42 in annex", "obs-3")])]})
+    assert state["status"] == "completed"
+    entry = state["board"][0]
+    assert len(entry["sources"]) == 2 and entry["comments"][0]["author"] == "v:goal:1"
+    assert entry["status"] == "confirmed"
+
+
+def test_web_quotes_keep_original_spacing_and_require_contiguous_words(tmp_path):
+    from waypost.swarm.evidence import quoted_source_claims, research_findings
+
+    url = "https://example.org/report"
+    raw = "Indicators 2026 2027 \r\nInflation (%, yoy)\u00a03.9  3.3"
+    quote = "Indicators 2026 2027\nInflation (%, yoy) 3.9 3.3"
+    record = {"history": [{"action": tool("fetch_url", url=url)}, {"observation_id": "obs-1",
+              "observation": json.dumps({"url": url, "status": 200, "content": "Start " + raw + " end"})}],
+              "outcome": final("VERIFIED", checked_claims=[claim(quote)])}
+    available = observations(record)
+    assert source_attachment(available, "obs-1", quote)["content"] == raw
+    assert not evidence_errors(record, "research", url, tmp_path, [])
+    assert quoted_source_claims(f"«{quote}» {url}", available)
+    assert raw in research_findings(record, f"Wrong figure {url}",
+                                   [f"Wrong figure | obs-1 | {quote} | Table differs"], goal="Forecast")[0]
+    for wrong in [quote.replace("3.9", "3.8"), "Indicators ... 3.3", "2027 Inflation 3.9"]:
+        with pytest.raises(ValueError):
+            source_attachment(available, "obs-1", wrong)
+        record["outcome"] = final("VERIFIED", checked_claims=[claim(wrong)])
+        assert evidence_errors(record, "research", url, tmp_path, [])
+
+
+def test_valid_claim_reaches_checker_while_other_attachment_needs_repair(tmp_path, monkeypatch):
+    url = "https://example.org/report"
+    monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda *args: json.dumps(
+        {"status": 200, "url": url, "content": "2026 3.9% \n2027 3.3%"}))
+
+    def forecast(year, quote):
+        return {"claim": f"Forecast {year}", "evidence": [{"observation_id": "obs-1", "excerpt": quote}]}
+
+    good = forecast(2026, "2026 3.9%")
+    wrong = forecast(2027, "2027 9.9%")
+    fixed = forecast(2027, "2027 3.3%")
+    answer = f"Forecast 2026 and Forecast 2027 ({url})"
+    _, backend, state = execute(tmp_path, {
+        "t:goal:1": [tool("fetch_url", url=url), final(answer, work_kind="research", checked_claims=[good, wrong])],
+        "v:goal:1": [tool("read_board_source", entry_id=1), final("VERIFIED", checked_claims=[good])],
+        "t:goal:2": [final(answer, work_kind="research", checked_claims=[fixed])],
+        "v:goal:2": [tool("read_board_source", entry_id=2), final("VERIFIED", checked_claims=[fixed])]})
+    assert state["status"] == "completed"
+    first, second = state["board"][:2]
+    assert first["receipt"]["checker"] == "v:goal:1"
+    assert second["receipt"]["checker"] == "v:goal:2"
+    assert backend.calls.count("t:goal:2") == 1
+    assert "already_needs_repair" in backend.prompts["v:goal:1"][0]
+
+
+def test_checkpoint_survives_an_agent_changing_state_while_it_is_saved(tmp_path):
+    """Agents run in threads and add keys to their task and record while
+    another thread checkpoints. The saved snapshot must not iterate a dict
+    that is changing under it ('dictionary changed size during iteration')."""
+    import threading
+    from waypost.swarm.llm import Budget
+    from waypost.swarm.store import RunStore
+
+    record = {f"k{i}": "x" * 200 for i in range(40)}
+    state = {"records": {"t:goal:1": record}, "calls": 0}
+    budget = Budget(SwarmConfig(engine="swarm"), state, RunStore(tmp_path))
+    stop = threading.Event()
+
+    def agent():
+        i = 0
+        while not stop.is_set():
+            record[f"k{i % 80}"] = "x" * 200
+            record.pop(f"k{(i + 40) % 80}", None)
+            i += 1
+
+    import sys
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads often, as a busy run does
+    thread = threading.Thread(target=agent)
+    thread.start()
+    try:
+        for _ in range(300):
+            budget.checkpoint()
+    finally:
+        stop.set()
+        thread.join()
+        sys.setswitchinterval(interval)
+    assert json.loads((tmp_path / "state.json").read_text())["records"]["t:goal:1"]

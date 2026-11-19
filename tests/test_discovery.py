@@ -412,3 +412,34 @@ def test_a_paid_plan_is_remembered_and_the_key_is_not_stored(tmp_path, monkeypat
     assert o.free is False and o.free_source == "plan"
     dump = "\n".join(sqlite3.connect(db).iterdump())
     assert "gsk_secret" not in dump
+
+
+def test_cloudflare_takes_its_account_id_from_the_environment(monkeypatch):
+    """Cloudflare's URL carries the account ID; until it is set the provider
+    is out of the pool, like a provider without a key."""
+    from waypost import keychain
+    monkeypatch.setattr(keychain, "get", lambda name: None)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "t")
+    offline = [o for o in Registry.from_manifest("config/providers.yaml").all()
+               if o.provider == "cloudflare"]
+    assert offline and not any(o.usable for o in offline)
+
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "abc123")
+    cf = [o for o in Registry.from_manifest("config/providers.yaml").all() if o.provider == "cloudflare"]
+    assert all(o.usable and o.free and not o.trains_on_data for o in cf)
+    assert {o.base_url for o in cf} == {"https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1"}
+    glm = next(o for o in cf if o.model_id == "@cf/zai-org/glm-4.7-flash")
+    assert Capability.TOOLS in glm.caps
+
+
+@pytest.mark.asyncio
+async def test_an_empty_model_list_retires_nothing():
+    """A host without a real /models must not lose its models one by one."""
+    provider = Offering(provider="cloudflare", model_id="@cf/x", base_url="http://x/v1",
+                        api_key_env="K")
+    registry = Registry([provider])
+    for _ in range(10):
+        r = await discover_provider(FakeAdapter([]), registry, provider)
+    assert r["gone"] == [] and r["missing"] == []
+    assert registry.all()[0].lifecycle != "quarantine"

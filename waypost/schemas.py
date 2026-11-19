@@ -65,6 +65,10 @@ class ChatRequest(BaseModel):
     # json_schema), but the verifier checks it, so a well-formed answer
     # with the wrong fields escalates to another model instead of passing.
     output_schema: dict[str, Any] | None = None
+    # Router extension: how many seconds the caller can wait for this answer
+    # (a swarm agent near its task's time limit). Bounds the ladder below
+    # the router's own budget for the request's class.
+    deadline_s: float | None = Field(default=None, gt=0)
     # Router extension: model families that already answered this question.
     # They move to the end of the ladder — not out of it, so a caller asking
     # for a second opinion still gets an answer when only one family lives.
@@ -95,6 +99,7 @@ class ChatRequest(BaseModel):
             "thinking_mode",
             "idempotency_key",
             "output_schema",
+            "deadline_s",
             "avoid_families",
             "tier_hint",
             "prefer_model",

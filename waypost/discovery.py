@@ -444,9 +444,12 @@ async def discover_provider(
             "demoted": demoted,
         }
 
-    # Other cloud providers: liveness check + price demotion
-    remote_ids = {m.get("id", "") for m in remote}
-    gone = _apply_gone(registry, provider.provider, remote_ids)
+    # Other cloud providers: liveness check + price demotion. An empty list
+    # says nothing about any model: a host without a real /models (or one
+    # answering with an empty page) would otherwise retire them all.
+    remote_ids = {m.get("id", "") for m in remote} - {""}
+    gone = (_apply_gone(registry, provider.provider, remote_ids) if remote_ids
+            else {"retired": [], "missing": []})
     return {
         "provider": provider.provider,
         "status": "ok",

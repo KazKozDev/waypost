@@ -32,17 +32,122 @@ def observations(record: dict) -> dict:
                 data = json.loads(item["observation"])
             except (ValueError, TypeError):
                 continue
-            if isinstance(data, dict) and not data.get("error"):
-                found[item.get("observation_id", "")] = (action.get("tool"), data)
+            if not isinstance(data, dict) or data.get("error"):
+                continue
+            tool = action.get("tool")
+            if tool == "read_board_source":
+                # Only the engine serves this tool, from the saved board attachment.
+                tool = "saved_test" if data.get("artifact_hashes") else "fetch_url"
+            elif tool == "read_observation":
+                parent_id = action.get("arguments", {}).get("observation_id")
+                parent_tool, parent = found.get(parent_id, (None, {}))
+                passage = data.get("content")
+                if (parent_tool == "fetch_url" and data.get("observation_id") == parent_id
+                        and isinstance(passage, str) and passage and passage in parent.get("content", "")):
+                    tool, data = parent_tool, {**parent, "content": passage}
+            found[item.get("observation_id", "")] = (tool, data)
     return found
+
+
+def cited_urls(answer: str) -> set[str]:
+    return {u.rstrip('.,;:') for u in re.findall(r'https?://[^\s<>\[\]()"\']+', answer)}
+
+
+def source_passage(text: str, excerpt: str) -> str | None:
+    """Recover a contiguous source span, allowing only differences in whitespace."""
+    if not isinstance(excerpt, str) or not excerpt.strip() or not isinstance(text, str):
+        return None
+    if excerpt in text:
+        return excerpt
+    pattern = r"\s+".join(re.escape(word) for word in excerpt.split())
+    match = re.search(pattern, text)
+    return match.group() if match else None
+
+
+def source_attachment(available: dict, observation_id: str, excerpt: str) -> dict:
+    tool, page = available.get(observation_id, (None, {}))
+    if (tool != "fetch_url" or page.get("status") != 200 or not page.get("url")
+            or not isinstance(excerpt, str) or len(excerpt) > 2000):
+        raise ValueError("Attach an exact passage (1–2000 characters) from a successfully opened source")
+    passage = source_passage(page.get("content", ""), excerpt)
+    if not passage or len(passage) > 2000:
+        raise ValueError("Attach an exact passage (1–2000 characters) from a successfully opened source")
+    saved = {k: page[k] for k in ("url", "requested_url", "status", "fetched_at", "published_at",
+                                  "date_conflict", "content_hash") if k in page}
+    return {**saved, "observation_id": observation_id, "content": passage}
+
+
+def board_attachment(available: dict, observation_id: str, excerpt: str, root: Path) -> dict:
+    tool, data = available.get(observation_id, (None, {}))
+    if tool != "run_artifact":
+        return source_attachment(available, observation_id, excerpt)
+    hashes = data.get("artifact_hashes")
+    if (data.get("exit_code") != 0 or data.get("timed_out") or not hashes
+            or file_hashes(root, list(hashes)) != hashes
+            or not isinstance(excerpt, str) or not excerpt.strip() or len(excerpt) > 2000
+            or excerpt not in data.get("output", "")):
+        raise ValueError("Attach exact output from a successful run of the current artifact")
+    return {"artifact_hashes": hashes, "exit_code": 0, "content": excerpt,
+            "observation_id": observation_id}
+
+
+def quoted_source_claims(answer: str, available: dict) -> list[dict]:
+    """Attach verbatim quotes in ordinary final answers, including saved runs
+    from before agents could supply structured references on finish."""
+    cited = cited_urls(answer)
+    claims = []
+    for match in re.finditer(r'«([^»]+)»|“([^”]+)”|"([^"]+)"', answer):
+        quote = next(part for part in match.groups() if part is not None)
+        if len(quote) > 2000 or not quote.strip():
+            continue
+        for obs_id, (tool, page) in available.items():
+            if (tool == "fetch_url" and page.get("status") == 200
+                    and cited.intersection((page.get("url"), page.get("requested_url")))
+                    and source_passage(page.get("content", ""), quote)):
+                claims.append({"claim": quote, "evidence": [{"observation_id": obs_id, "excerpt": quote}]})
+                break
+    return claims
+
+
+def research_findings(record: dict, answer: str, problems: list[str], *, goal: str) -> list[str]:
+    """Return only actionable findings tied to the submitted text and an
+    independently opened, cited page. Discard unsupported reviewer comments."""
+    cited = cited_urls(answer)
+    if not cited:
+        return [f"Add source URLs for the factual claims in this result: {answer[:300]}"]
+    available = observations(record)
+    findings = []
+    for problem in problems:
+        fields = [s.strip() for s in problem.split(" | ", 3)]
+        if len(fields) != 4:
+            continue
+        claim, obs_id, quote, reason = fields
+        tool, page = available.get(obs_id, (None, {}))
+        missing = claim.removeprefix("MISSING ").strip() if claim.startswith("MISSING ") else ""
+        if missing:
+            if missing not in goal or missing in answer:
+                continue
+            url = page.get("url")
+        else:
+            if not claim or claim not in answer:
+                continue
+            url = next((u for u in (page.get("requested_url"), page.get("url")) if u in cited), None)
+        if not reason or not quote:
+            continue
+        if tool == "fetch_url" and page.get("status") == 200 and url:
+            passage = source_passage(page.get("content", ""), quote)
+            if passage:
+                findings.append(f"{claim} — {url} — source says “{passage}”. {reason}")
+    return findings
 
 
 def evidence_errors(record: dict, kind: str, answer: str, root: Path,
                     files: list[str]) -> list[str]:
     claims = (record.get("outcome") or {}).get("checked_claims") or []
     available = observations(record)
-    cited = {u.rstrip('.,;:') for u in re.findall(r'https?://[^\s<>\[\]()"\']+', answer)}
+    cited = cited_urls(answer)
     opened, executed = set(), set()
+    url_only = set()
     errors = []
     if not claims:
         return ["No checked_claims linking conclusions to tool observations"]
@@ -54,11 +159,18 @@ def evidence_errors(record: dict, kind: str, answer: str, root: Path,
                 continue
             tool, data = pair
             text = ""
+            excerpt = ref.get("excerpt", "")
             if tool == "fetch_url" and data.get("status") == 200 and data.get("content"):
                 text = data["content"]
-                opened.update(filter(None, (data.get("url"), data.get("requested_url"))))
+                urls = set(filter(None, (data.get("url"), data.get("requested_url"))))
                 if data.get("date_conflict"):
                     errors.append("Source publication dates conflict; resolve them before acceptance")
+                if kind == "research" and excerpt in urls:
+                    url_only.add(excerpt)
+                    continue
+                excerpt = source_passage(text, excerpt)
+                if excerpt:
+                    opened.update(urls)
             elif tool in ("run_python", "run_artifact") and data.get("exit_code") == 0 and not data.get("timed_out"):
                 text = data.get("output", "")
                 if tool == "run_artifact":
@@ -69,7 +181,7 @@ def evidence_errors(record: dict, kind: str, answer: str, root: Path,
                         errors.append("Executed artifact changed or has no hash")
             elif tool == "read_file" and kind not in ("research", "analyze", "build"):
                 text = data.get("content", "")
-            if not text or ref.get("excerpt", "") not in text:
+            if not excerpt or excerpt not in text:
                 errors.append("Evidence excerpt is not in a successful relevant observation")
             if kind == "research" and tool != "fetch_url":
                 errors.append("Research claims require a successfully opened source")
@@ -77,6 +189,8 @@ def evidence_errors(record: dict, kind: str, answer: str, root: Path,
                 errors.append("Numerical claims require an independent successful calculation")
     if kind == "research" and (not cited or not cited <= opened):
         errors.append("Every cited source must be opened by the checker; source URLs are required")
+    if url_only - opened:
+        errors.append("A source address also needs a checked passage from that source")
     if kind == "build" and not executed.intersection(files):
         errors.append("No current deliverable was executed with run_artifact")
     return list(dict.fromkeys(errors))

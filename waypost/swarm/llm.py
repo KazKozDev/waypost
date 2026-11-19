@@ -10,6 +10,7 @@ import httpx
 
 from ..families import model_family
 from .models import SwarmConfig
+from .native import call_to_action, text_to_action
 from .store import RunStore
 
 
@@ -17,14 +18,21 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+class TaskTimeLimit(RuntimeError):
+    """One task used its own share of the run's time."""
+
+
 class RunInterrupted(RuntimeError):
     pass
 
 
 class Budget:
-    def __init__(self, config: SwarmConfig, state: dict, store: RunStore):
+    def __init__(self, config: SwarmConfig, state: dict, store: RunStore,
+                 lock: threading.RLock | None = None):
         self.config, self.state, self.store = config, state, store
-        self.lock = threading.RLock()
+        # The run state's one lock: every change to tasks, records and the
+        # board is made under it, and the checkpoint saves under it.
+        self.lock = lock or threading.RLock()
         self.started = time.monotonic()
         self.previous_seconds = state.get("elapsed_seconds", 0)
 
@@ -97,8 +105,11 @@ class WaypostLLM:
     def __init__(self, config: SwarmConfig, budget: Budget, store: RunStore,
                  session: str, system: str, client: httpx.Client | None = None,
                  schema: dict | None = None, avoid_families: list[str] | None = None,
-                 tier_hint: str | None = None, prefer_model: str | None = None):
+                 tier_hint: str | None = None, prefer_model: str | None = None,
+                 tools: list[dict] | None = None, deadline_s: float | None = None):
         self.config, self.budget, self.store = config, budget, store
+        self.tools = tools
+        self.deadline_s = deadline_s
         self.session, self.system, self.client = session, system, client
         self.schema = schema
         self.avoid_families = avoid_families
@@ -142,7 +153,6 @@ class WaypostLLM:
             "model": self.config.model,
             "messages": conversation,
             "max_tokens": self.config.max_tokens, "temperature": 0.2,
-            "response_format": {"type": "json_object"},
             "stream": False, "session_id": self.session,
             "latency_class": "batch", "no_cache": True,
             "idempotency_key": str(uuid.uuid4()),
@@ -150,7 +160,18 @@ class WaypostLLM:
             # sampling and fan-out on top of that only burn quota and time.
             "escalation": "light",
         }
-        if self.schema is not None:
+        if self.tools:
+            # Native tool calling: no JSON mode (Groq refuses the two
+            # together) and no output schema — the call is the structure.
+            payload["tools"] = self.tools
+            payload["tool_choice"] = "auto"
+        else:
+            payload["response_format"] = {"type": "json_object"}
+        if self.deadline_s is not None:
+            # How long this caller can wait: the router bounds its ladder by
+            # it instead of its own batch budget.
+            payload["deadline_s"] = round(max(1.0, self.deadline_s), 1)
+        if self.schema is not None and not self.tools:
             # Lets Waypost's verifier reject valid JSON with the wrong
             # fields and move to another model, instead of the swarm
             # finding out after the fact.
@@ -180,7 +201,10 @@ class WaypostLLM:
         return content
 
     def _exchange(self, payload: dict) -> str:
-        timeout = min(self.config.request_timeout, self.budget.remaining())
+        # httpx refuses a timeout of zero or less: near a deadline the last
+        # second is still a second.
+        timeout = max(1.0, min(self.config.request_timeout, self.budget.remaining(),
+                               self.deadline_s if self.deadline_s is not None else float("inf")))
         headers = {"Authorization": "Bearer " + os.getenv("WAYPOST_API_KEY", "unused")}
         # A router call can take minutes while Waypost walks its ladder; say
         # it started, or the UI shows nothing until it ends.
@@ -220,7 +244,21 @@ class WaypostLLM:
         choice = choices[0]
         if choice.get("finish_reason") == "length":
             raise TruncatedAnswer(f"Waypost response was truncated at max_tokens={payload['max_tokens']}")
-        content = choice["message"].get("content")
+        message = choice["message"]
+        content = message.get("content")
+        calls = message.get("tool_calls") or []
+        if self.tools and calls:
+            fn = calls[0].get("function") or {}
+            try:
+                action = call_to_action(str(fn.get("name", "")), fn.get("arguments"))
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"tool call with unreadable arguments: {exc}") from exc
+            content = json.dumps(action, ensure_ascii=False)
+        elif self.tools and isinstance(content, str) and content.strip():
+            try:
+                content = json.dumps(text_to_action(content), ensure_ascii=False)
+            except ValueError:
+                pass  # prose: the engine re-asks for a function call
         if not isinstance(content, str) or not content.strip():
             raise EmptyAnswer("Waypost returned no text")
         router = data.get("router", {})
@@ -234,6 +272,9 @@ class WaypostLLM:
 
 
 class SwarmsBackend:
+    # Understands tools= and deadline_s= (test doubles do not).
+    native_tools = True
+
     def __init__(self, config: SwarmConfig, budget: Budget, store: RunStore):
         # Import only when the optional engine is actually run.
         os.environ["SWARMS_TELEMETRY_ON"] = "false"
@@ -246,13 +287,39 @@ class SwarmsBackend:
             raise
         self.agent_class = Agent
         self.config, self.budget, self.store = config, budget, store
+        self._capacity: tuple[float, int | None] = (0.0, None)
+
+    CAPACITY_TTL_S = 15.0
+
+    def capacity(self, tokens: int = 6000) -> int | None:
+        """How many models the router could serve a swarm step on now; None
+        when it cannot tell (an older router, or it is down)."""
+        at, value = self._capacity
+        if time.monotonic() - at < self.CAPACITY_TTL_S:
+            return value
+        try:
+            with httpx.Client(trust_env=False) as client:
+                r = client.get(self.config.base_url.rstrip("/") + "/capacity",
+                               params={"tokens": tokens, "tools": "true"}, timeout=3.0)
+            value = int(r.json()["ready"]) if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            value = None
+        self._capacity = (time.monotonic(), value)
+        return value
 
     def ask(self, role: str, system: str, prompt: str, schema: dict | None = None,
             avoid_families: list[str] | None = None, tier_hint: str | None = None,
-            prefer_model: str | None = None) -> str:
+            prefer_model: str | None = None, tools: list[dict] | None = None,
+            deadline_s: float | None = None) -> str:
         llm = WaypostLLM(self.config, self.budget, self.store,
                          f"{self.store.directory.name}:{role}", system, schema=schema,
-                         avoid_families=avoid_families, tier_hint=tier_hint, prefer_model=prefer_model)
+                         avoid_families=avoid_families, tier_hint=tier_hint, prefer_model=prefer_model,
+                         tools=tools, deadline_s=deadline_s)
+        if tools:
+            # An agent step is one call; the swarms Agent wrapper adds nothing
+            # to it but a warning about the model name.
+            llm.run(prompt)
+            return Answer(llm.last_response, llm.last_family, llm.last_key)
         agent = self.agent_class(
             agent_name=role, system_prompt=system, llm=llm,
             model_name="openai/auto", max_loops=1, retry_attempts=1,

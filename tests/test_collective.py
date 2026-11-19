@@ -640,6 +640,16 @@ def test_a_model_failing_to_produce_json_hands_the_request_to_the_next_one():
     assert classify_error(400, body).verdict is Verdict.SWITCH
 
 
+def test_a_model_calling_a_tool_it_was_not_offered_hands_the_request_on():
+    # Live swarm run: Groq gpt-oss called web_search on a request with no
+    # tools; FATAL returned a 400 to the agent instead of the next model.
+    from waypost.providers.openai_compat import Verdict, classify_error
+    body = ('{"error":{"message":"Tool choice is none, but model called a tool",'
+            '"type":"invalid_request_error","code":"tool_use_failed",'
+            '"failed_generation":"{\\"name\\": \\"web_search\\"}"}}')
+    assert classify_error(400, body).verdict is Verdict.SWITCH
+
+
 def test_new_family_local_model_beats_repeating_an_old_cloud_family(tmp_path):
     """Asked for a third opinion with llama and openai already heard, a live
     local qwen must come before llama again — the '2 of 3, got llama again'

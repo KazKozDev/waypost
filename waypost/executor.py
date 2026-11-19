@@ -310,7 +310,12 @@ class Executor:
         base = self.deadlines.get(
             req.profile or "", self.deadlines.get(req.latency_class, DEFAULT_DEADLINE_S)
         )
-        return max(MIN_SLICE_S * 2, base * max(0.25, factor))
+        budget = max(MIN_SLICE_S * 2, base * max(0.25, factor))
+        if req.deadline_s is not None:
+            # The caller's own limit: no answer is worth more to it than
+            # this, so the ladder must not spend more.
+            budget = min(budget, max(MIN_SLICE_S * 2, req.deadline_s))
+        return budget
 
     # --------------------------------------------------------------- util
     ERROR_RUN_TRIGGER = 3

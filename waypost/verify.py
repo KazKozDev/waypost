@@ -233,7 +233,10 @@ class Verifier:
             # JSON is for a program, not a reader: an agent answering a
             # Russian task with English keys and values is not a failure,
             # and escalating it fanned every swarm step out to 5-8 calls.
-            wants_json = (req.response_format or {}).get("type") in (
+            # A tool-calling turn is an agent's step, not its answer: the
+            # text beside the call is its note to itself. Checking its
+            # language escalated every swarm step 2-4 times (20-80 s each).
+            wants_json = bool(req.tools and calls) or (req.response_format or {}).get("type") in (
                 "json_object",
                 "json_schema",
             )

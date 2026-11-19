@@ -236,6 +236,38 @@ providers:
         quality: { chat: 0.75, extraction: 0.74, code: 0.66, reasoning: 0.70 }
         ttft_p50_ms: 1100
 
+  # ------------------------------------------------- Cloudflare Workers AI
+  # Checked 2026-11-18 on developers.cloudflare.com: OpenAI-compatible at
+  # /client/v4/accounts/<account id>/ai/v1, a bearer API token; 300 RPM for
+  # text generation; 10,000 Neurons a day free on both plans, reset at
+  # 00:00 UTC. Data page: "Cloudflare does not use Customer Content
+  # processed by Workers AI to train AI models."
+  # Free only on a Workers Free account: past the day's Neurons it fails;
+  # on Workers Paid the excess is billed ($0.011 / 1,000 Neurons).
+  # Models marked as needing paid billing (kimi, glm-5.x, deepseek-v4) are
+  # left out. The Neurons are one pool per account, not per model: at a
+  # 5k-token prompt about 45 gpt-oss-120b calls a day, or ~200 glm-4.7-flash.
+  # GET /models answers 405 here: there is no list to check models against.
+  - name: cloudflare
+    base_url: https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1
+    api_key_env: CLOUDFLARE_API_TOKEN
+    trains_on_data: false
+    free: true
+    limits: { rpm: 300 }
+    models:
+      - id: "@cf/zai-org/glm-4.7-flash"
+        tier: M
+        ctx_window: 131072
+        caps: [tools, stream]   # the catalog states multi-turn tool calling
+        quality_score: 0.76
+        ttft_p50_ms: 1200
+      - id: "@cf/openai/gpt-oss-120b"
+        tier: L
+        ctx_window: 32768       # not stated in the catalog: a safe guess
+        caps: [tools, stream]   # tool call checked 2026-11-18 with a test request
+        quality_score: 0.82
+        ttft_p50_ms: 1200
+
   # -------------------------------------------------------- Ollama Cloud
   # Removed 2026-11-16: five configured models returned 402 on this key;
   # Nemotron 3 Nano returned 410. The local Ollama fallback above is separate.

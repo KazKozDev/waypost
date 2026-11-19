@@ -125,6 +125,26 @@ def test_code_counts_as_done_only_after_the_checker_runs_the_artifact(tmp_path):
                      evidence_verdict("1") ]})
     assert state["status"] == "completed" and state["tasks"]["goal"]["verified"]
     assert "game.py" in state["draft"]
+    assert "Not verified by running" not in state["draft"]
+
+
+def test_a_choice_accepted_with_code_nobody_ran_says_so(tmp_path):
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [write("pick.py"), {"kind": "final", "answer": "Choose B", "work_kind": "decide"}],
+        "v:goal:1": [final("VERIFIED")]})
+    assert state["status"] == "completed" and state["tasks"]["goal"]["work_kind"] == "decide"
+    assert "Not verified by running: artifacts/t/goal/1/pick.py" in state["draft"]
+
+
+def test_one_rule_chooses_how_a_finish_and_a_proposal_are_checked():
+    from waypost.swarm.stigmergy import StigmergyMixin
+    kind = StigmergyMixin._check_kind
+    code = ["artifacts/t/goal/1/app.py"]
+    assert kind("auto", "write", code) == kind("auto", None, code) == "build"
+    assert kind("auto", "decide", code) == "decide"  # its helper program is disclosed if never run
+    assert kind("auto", "write", []) == kind("auto", None, []) == "write"
+    assert kind("build", "research", []) == "research" and kind("build", "research", code) == "build"
+    assert kind("research", "write", code) == "research"
 
 
 def test_the_agent_splits_and_then_integrates_its_subtasks(tmp_path):
@@ -147,6 +167,68 @@ def test_identical_independent_work_reuses_accepted_result(tmp_path):
     assert state["status"] == "completed"
     assert "t:goal.y:1" not in backend.calls
     assert state["tasks"]["goal.y"]["reused"] == "goal.x"
+
+
+def test_a_duplicate_source_waits_for_its_twin_and_takes_its_checked_facts(tmp_path):
+    same = {"kind": "split", "subtasks": [
+        {"id": "x", "goal": "Find the height of the Eiffel Tower", "kind": "research"},
+        {"id": "y", "goal": "find the height of the Eiffel tower", "kind": "research"}]}
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [same],
+        "t:goal.x:1": [final_kind("330 m [https://example.org/eiffel]", "research")],
+        "v:goal.x:1": [LOOK, evidence_verdict("330 m")],
+        "t:goal:2": [final("330 m")], "v:goal:2": [final("VERIFIED")]})
+    assert state["status"] == "completed"
+    assert not any(c.startswith("t:goal.y") for c in backend.calls)
+    assert state["tasks"]["goal.y"]["reused"] == "goal.x"
+    assert state["tasks"]["goal.y"]["depends_on"] == []
+
+
+def test_waiting_for_a_twin_does_not_make_a_source_a_combining_task(tmp_path):
+    from waypost.swarm.llm import Budget
+    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", memory=False))
+    engine.state = {"tasks": {}, "records": {}, "round": 1, "calls": 0, "board": []}
+    engine.budget = Budget(engine.config, engine.state, engine.store)
+    goal = engine._new_task("goal", "compare two coins", kind="auto")
+    first = engine._new_task("goal.a", "Find the current price", kind="research", parent="goal", depth=1)
+    second = engine._new_task("goal.b", "find the current price", kind="research", parent="goal", depth=1)
+    goal.update(children=["goal.a", "goal.b"], status="waiting")
+    assert second["twin"] == first["id"] and second["depends_on"] == []
+    assert engine._is_source_work(second) and engine._may_split(second)
+    assert [t["id"] for t in engine._ready_tasks()] == ["goal.a"]  # goal.b waits for its twin
+    # The same words under another goal are another question.
+    for branch in ("goal.btc", "goal.eth"):
+        engine._new_task(branch, f"report on {branch}", kind="write", parent="goal", depth=1)
+    btc = engine._new_task("goal.btc.p", "Find the current price", kind="research", parent="goal.btc", depth=2)
+    eth = engine._new_task("goal.eth.p", "Find the current price", kind="research", parent="goal.eth", depth=2)
+    assert "twin" not in btc and "twin" not in eth and btc["fp"] != eth["fp"]
+
+
+def test_a_checker_cannot_open_work_on_the_task_it_checks(tmp_path):
+    ask = {"kind": "tool", "tool": "ask_peer", "arguments": {"kind": "research", "question": "Is it 42?"}}
+    propose = {"kind": "tool", "tool": "propose_finish", "arguments": {
+        "answer": "43", "coverage": "all", "work_kind": "write"}}
+    state, backend, events = run(tmp_path, {
+        "t:goal:1": [final("42")], "v:goal:1": [ask, propose, final("VERIFIED")]})
+    assert state["status"] == "completed" and state["draft"] == "42"
+    assert list(state["tasks"]) == ["goal"] and state["tasks"]["goal"]["attempts"] == 1
+    assert not [e for e in state["board"] if e["kind"] in ("question", "proposal")]
+    refusals = [h["observation"] for h in state["records"]["v:goal:1"]["history"] if "observation" in h]
+    assert all("not available to an independent checker" in r for r in refusals)
+
+
+def test_a_pause_for_answers_does_not_count_as_a_failed_attempt(tmp_path):
+    from waypost.swarm.llm import Budget
+    engine = SwarmEngine(tmp_path, SwarmConfig(engine="swarm", memory=False))
+    engine.state = {"tasks": {}, "records": {}, "round": 1, "calls": 0, "board": []}
+    engine.budget = Budget(engine.config, engine.state, engine.store)
+    task = engine._new_task("goal", "Task", kind="write")
+    task.update(attempts=3, free_attempts=1)
+    engine._attempt_failed(task, "rejected")
+    assert task["status"] == "needed" and not task.get("gave_up")
+    task["attempts"] = 4
+    engine._attempt_failed(task, "rejected again")
+    assert task["status"] == "dead_end" and task["gave_up"]
 
 
 def test_dead_dependency_blocks_consumers(tmp_path):
@@ -243,11 +325,12 @@ def test_a_lasting_outage_ends_the_run_without_calling_the_task_impossible(tmp_p
 def test_splitting_stops_at_the_depth_limit(tmp_path):
     engine=SwarmEngine(tmp_path,SwarmConfig(engine="swarm",memory=False))
     engine.state={"tasks":{},"board":[]}
-    task=engine._new_task("goal","deep task",depth=3)
+    from waypost.swarm.stigmergy import MAX_DEPTH
+    task=engine._new_task("goal","deep task",depth=MAX_DEPTH)
     task["attempts"]=1
     engine._on_split(task,split("a","b"),"",{})
     assert not task["children"] and task["status"] == "needed"
-    assert "Depth 3" in task["notes"][-1]
+    assert f"Depth {MAX_DEPTH}" in task["notes"][-1]
 
 
 def test_a_task_never_waits_on_its_own_ancestor(tmp_path):
@@ -351,13 +434,46 @@ def test_research_is_checked_against_its_sources(tmp_path):
 
 def test_checker_problems_send_the_work_back_and_it_gets_fixed(tmp_path):
     state, backend, events = run(tmp_path, {
-        "t:goal:1": [final_kind("It is 300 m tall.", "research")],
-        "v:goal:1": [LOOK, final("PROBLEMS:\n- no source cited\n- height today is 330 m")],
+        "t:goal:1": [final_kind("It is 300 m tall. [https://example.org/eiffel]", "research")],
+        "v:goal:1": [LOOK, final("PROBLEMS:\n- 300 m | obs-1 | 330 m | height today is 330 m")],
         "t:goal:2": [final_kind("330 m [https://example.org/eiffel]", "research")],
         "v:goal:2": [LOOK, evidence_verdict("330 m")]})
     assert state["draft"].startswith("330 m") and state["tasks"]["goal"]["verified"] is True
     assert "height today is 330 m" in backend.prompts["t:goal:2"][0]
     assert any(e["event"] == "verify_failed" for e in events)
+
+
+def test_unsubstantiated_rejection_goes_to_another_checker(tmp_path):
+    answer = "330 m [https://example.org/eiffel]"
+    state, _, events = run(tmp_path, {
+        "t:goal:1": [final_kind(answer, "research")],
+        "v:goal:1": [final("PROBLEMS: sources not verified")],
+        "v:goal:1#2": [LOOK, evidence_verdict("330 m")]})
+    assert state["status"] == "completed" and state["draft"] == answer
+    assert state["tasks"]["goal"]["attempts"] == 1
+    assert not any(e["event"] == "task_repair" for e in events)
+
+
+def test_a_fabricated_source_excerpt_cannot_trigger_research_again(tmp_path):
+    answer = "330 m [https://example.org/eiffel]"
+    findings = final("PROBLEMS: 330 m | obs-1 | 1234 m | correct the height")
+    state, _, events = run(tmp_path, {
+        "t:goal:1": [final_kind(answer, "research")],
+        "v:goal:1": [LOOK, findings], "v:goal:1#2": [LOOK, findings]})
+    assert state["status"] == "partial" and state["draft"].startswith(answer)
+    assert state["tasks"]["goal"]["assessment"] == "verification_unavailable"
+    assert not any(e["event"] == "task_repair" for e in events)
+
+
+def test_a_checker_can_supply_a_source_for_an_omitted_requirement():
+    from waypost.swarm.evidence import research_findings
+
+    record = {"history": [{"action": LOOK}, {"observation_id": "obs-1", "observation": json.dumps({
+        "url": "https://example.org/eiffel", "status": 200, "content": "Opened in 1889."})}]}
+    findings = research_findings(record, "Height 330 m (https://example.org/height)",
+                                 ["MISSING opening year | obs-1 | Opened in 1889 | Add the date."],
+                                 goal="Give the height and opening year")
+    assert len(findings) == 1 and "https://example.org/eiffel" in findings[0]
 
 
 def test_failed_checks_deliver_partial_without_reward(tmp_path):
@@ -586,6 +702,74 @@ def test_a_message_while_the_goal_is_worked_on_is_a_correction(tmp_path):
     assert "in Russian, please" in backend.prompts["t:goal:1:rev1"][0]
 
 
+class Writes(Script):
+    """The user writes into the run while one particular call is answered."""
+
+    def __init__(self, script, during, text, written_at=None):
+        super().__init__(script)
+        self.during, self.text, self.written_at = during, text, written_at
+
+    def ask(self, role, *args, **kwargs):
+        if role == self.during:
+            from waypost.swarm.store import RunStore
+            store = RunStore(self.budget.store.directory)
+            store.update_control(message=self.text)
+            if self.written_at is not None:
+                control = json.loads((store.directory / "control.json").read_text())
+                control["messages"][-1]["time"] = self.written_at
+                (store.directory / "control.json").write_text(json.dumps(control))
+        return super().ask(role, *args, **kwargs)
+
+
+def test_a_correction_sent_during_the_last_check_corrects_the_goal(tmp_path):
+    """Live: written while the checker read the answer, the correction found
+    the goal done by the time the engine looked and became a new request;
+    the answer it corrected was never delivered."""
+    backend = Writes({"t:goal:1": [final("42")], "v:goal:1": [final("VERIFIED")],
+                      "t:goal:1:rev1": [final("сорок два")], "v:goal:1:rev1": [final("VERIFIED")]},
+                     during="v:goal:1", text="in Russian, please")
+    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run("Task")
+    events = [json.loads(l) for l in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert "goal2" not in state["tasks"]
+    assert state["status"] == "completed" and state["draft"] == "сорок два"
+    assert "in Russian, please" in backend.prompts["t:goal:1:rev1"][0]
+    # The reopened goal goes on from its own attempt, not from nothing.
+    assert '"42"' in backend.prompts["t:goal:1:rev1"][0]
+    assert [e["text"] for e in events if e["event"] == "swarm_result"] == ["42", "сорок два"]
+
+
+def test_a_request_written_after_the_goal_is_done_follows_its_delivered_answer(tmp_path):
+    backend = Writes({"t:goal:1": [final("42")], "v:goal:1": [final("VERIFIED")],
+                      "t:goal2:1": [final("43")], "v:goal2:1": [final("VERIFIED")]},
+                     during="v:goal:1", text="now add one", written_at="2999-01-01T00:00:00+00:00")
+    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run("Task")
+    events = [json.loads(l) for l in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert state["tasks"]["goal"]["status"] == "done" and state["tasks"]["goal2"]["status"] == "done"
+    assert [e["text"] for e in events if e["event"] == "swarm_result"] == ["42", "43"]
+    assert state["status"] == "completed" and state["draft"] == "43"
+
+
+def test_a_correction_keeps_accepted_subtasks_and_reopens_the_goal_from_its_steps(tmp_path):
+    """A correction while the goal integrates: the subtasks an independent
+    check accepted are kept, the goal goes on from its own steps."""
+    backend = Writes({"t:goal:1": [split("a", "b")],
+                      "t:goal.a:1": [final("A")], "v:goal.a:1": [final("VERIFIED")],
+                      "t:goal.b:1": [final("B")], "v:goal.b:1": [final("VERIFIED")],
+                      "t:goal:2": [final("A+B")],
+                      "t:goal:1:rev1": [final("A и B")], "v:goal:1:rev1": [final("VERIFIED")]},
+                     during="t:goal:2", text="answer in Russian")
+    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run("Task")
+    events = [json.loads(l) for l in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert state["status"] == "completed" and state["draft"] == "A и B"
+    changed = next(e for e in events if e["event"] == "requirements_changed")
+    assert changed["kept"] == ["goal.a", "goal.b"] and changed["reopened"] == ["goal"]
+    # Accepted work is not done again; the integrator is told it predates the correction.
+    assert sorted(c for c in backend.calls if c.startswith(("t:goal.a", "t:goal.b"))) == ["t:goal.a:1", "t:goal.b:1"]
+    prompt = backend.prompts["t:goal:1:rev1"][0]
+    assert "accepted_under_earlier_requirements" in prompt and "answer in Russian" in prompt
+    assert state["records"]["t:goal:1:rev1"]["repair_of"] == "t:goal:2"
+
+
 # ------------------------------------------------- queue, verdicts, kinds
 
 
@@ -660,7 +844,7 @@ def _kind_checked(tmp_path, outcome_kind, files=()):
     engine._artifacts_for = lambda key: list(files)
     engine.state["records"]["t:goal.fetch:1"] = {}
     checked = []
-    engine._verify = lambda task, kind, answer, files: checked.append(kind) or (True, [])
+    engine._verify = lambda task, kind, answer, files, **kwargs: checked.append(kind) or (True, [])
     engine._on_final(task, {"kind": "final", "answer": "2.1% in 2026", "work_kind": outcome_kind},
                      "t:goal.fetch:1", {})
     return checked[0]

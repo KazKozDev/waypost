@@ -184,6 +184,10 @@ def classify_error(
             # request. The model failed, not the request; another may not.
             "json_validate_failed",
             "failed to generate json",
+            # Groq's gpt-oss calling a tool the request never offered (the
+            # swarm describes its tools in text): the same model failure.
+            "tool_use_failed",
+            "model called a tool",
         )
     ):
         return ProviderError(Verdict.SWITCH, status, body[:300], 1.0)

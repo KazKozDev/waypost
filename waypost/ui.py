@@ -778,6 +778,24 @@ html,body{height:100%;overflow:hidden}
 .task-status{flex:none;width:118px;font-weight:650;color:var(--text-muted)}.task-status.working,.task-status.checking{color:var(--amber)}.task-status.done{color:var(--green)}.task-status.failed{color:var(--red)}
 .task-id{flex:none;font-weight:650;color:var(--text)}.task-meta{flex:none;color:var(--text-muted)}.task-goal{color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .board-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;color:var(--text-secondary)}.board-author{color:var(--text-muted)}
+.run-views{display:flex;gap:20px;padding:0 24px;border-bottom:1px solid var(--border-light)}
+.run-views a{display:inline-flex;align-items:center;gap:6px;padding:9px 1px;color:var(--text-secondary);font-size:13px;text-decoration:none;border-bottom:2px solid transparent}
+.run-views a[aria-current="page"]{color:var(--text);font-weight:650;border-bottom-color:var(--accent)}
+#board-count{font-size:11px;font-variant-numeric:tabular-nums;color:var(--text-muted)}
+#journal-panel{min-height:0;flex:1;display:flex;flex-direction:column}
+#journal-panel[hidden],#board-panel[hidden]{display:none}
+#board-panel{flex:1;min-height:0;overflow:auto;padding:16px 20px}
+#board-panel .board-entry{padding:12px 0;font-size:13px}
+#board-panel .board-entry:first-child{border-top:0}
+#board-panel summary{cursor:pointer;color:var(--text);margin:5px 0}
+#board-panel blockquote{margin:6px 0;padding-left:12px;border-left:2px solid var(--border)}
+.exchange-section{padding:0 0 14px;border-bottom:1px solid var(--border-light);margin-bottom:16px}
+.exchange-section h2{font-size:15px;margin:5px 0 10px}
+.exchange-empty{font-size:13px;color:var(--text-muted)}
+.exchange-row{padding:7px 0;font-size:13px;overflow-wrap:anywhere}
+.exchange-row time{color:var(--text-muted);font:11px var(--font-mono);margin-right:8px}
+.exchange-row p{margin:4px 0;white-space:pre-wrap;color:var(--text-secondary)}
+#board-empty{color:var(--text-muted);text-align:center;margin:8vh 0}
 .swarm-composer{padding:12px 20px 15px;background:var(--card);border-top:1px solid var(--border-light)}
 .composer-inner{max-width:850px;margin:auto}.composer-box{display:flex;gap:10px;align-items:flex-end;border:1px solid var(--border);border-radius:12px;background:var(--card);box-shadow:0 2px 7px rgba(0,0,0,.035);padding:9px 9px 9px 14px}
 .composer-box textarea{width:100%;border:0;outline:0;resize:none;min-height:30px;max-height:145px;font:inherit;font-size:13px;line-height:1.5;color:var(--text);background:transparent}
@@ -801,12 +819,29 @@ __NAV_HEADER__
     <button id="delete-button" class="btn danger" title="Delete this task and its files" disabled>Delete</button>
   </div>
 </div>
+<nav class="run-views" aria-label="Разделы прогона">
+  <a id="journal-link" href="#journal" aria-current="page">Журнал</a>
+  <a id="board-link" href="#board">Доска <span id="board-count"></span></a>
+</nav>
+<div id="journal-panel">
 <details id="tasks-panel" class="swarm-board" open hidden><summary>Agents <span id="tasks-count"></span></summary><div id="tasks-list" class="board-list"></div></details>
-<details id="board-panel" class="swarm-board" hidden><summary>Swarm board <span id="board-count"></span></summary><div id="board-list" class="board-list"></div></details>
 <main id="feed" class="swarm-feed"><div id="feed-inner" class="feed-inner">
   <div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1>
     <p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.<br>You can refine the task and control the run as it goes.</p></div>
-</div></main>
+</div></main></div>
+<section id="board-panel" aria-labelledby="board-link" hidden>
+  <div class="feed-inner">
+    <section class="exchange-section"><h2>Между исполнителями</h2>
+      <p class="exchange-empty" id="peer-empty">В журнале пока нет обмена между исполнителями.</p>
+      <div id="peer-exchanges"></div></section>
+    <section class="exchange-section"><h2>Проверка результата</h2>
+      <p class="exchange-empty" id="review-empty">В журнале пока нет событий проверки.</p>
+      <div id="review-exchanges"></div></section>
+    <h2 style="font-size:15px">Публикации на доске</h2>
+  </div>
+  <div id="board-empty">Агенты пока ничего не опубликовали.</div>
+  <div id="board-list" class="feed-inner"></div>
+</section>
 <div class="swarm-composer"><div id="composer-error" class="composer-error"></div><div class="composer-inner">
   <div class="composer-box"><textarea id="message" rows="1" placeholder="A task for the swarm, or a follow-up…" aria-label="Message to the swarm"></textarea><button id="send-button" class="composer-send" aria-label="Send">↑</button></div>
   <div class="composer-help">Enter — send · Shift+Enter — new line · Pause and resume keep the work so far</div>
@@ -841,10 +876,97 @@ const agentOf=e=>{const id=e.session||'';const s=id.split(':').slice(1);const ki
 const agentKey=key=>agentOf({session:'run:'+(key||'')});
 const secs=e=>e.seconds!=null?' · '+e.seconds+' s':'';
 const ladder=e=>{const p=e.router?.fallback_path||[];return p.length>1?' · tried: '+p.join(' → '):''};
-const BOARD_KINDS={fact:'Fact',decision:'Decision',assumption:'Assumption',dead_end:'Dead end'};
-function renderBoard(board){const panel=$('board-panel');if(!board||!board.length){panel.hidden=true;return}
-  panel.hidden=false;$('board-count').textContent='· '+board.length;
-  $('board-list').innerHTML=board.slice().reverse().map(b=>'<div class="board-entry"><span class="board-kind '+escapeHtml(b.kind)+'">'+escapeHtml(BOARD_KINDS[b.kind]||b.kind)+'</span><span class="board-text">'+escapeHtml(b.text)+' <span class="board-author">— '+escapeHtml(b.author||'')+', round '+escapeHtml(b.round||'')+'</span></span></div>').join('')}
+const BOARD_KINDS={fact:'Fact',decision:'Decision',assumption:'Assumption',dead_end:'Dead end',question:'Question'};
+const boardKinds={fact:'Факт',decision:'Решение',assumption:'Допущение',dead_end:'Тупик',question:'Поручение',proposal:'Предложен итог'};
+const boardStatuses={resolved:'Разрешено',superseded:'Выбран другой итог',pending:'На проверке',proposed:'Предложен',unverified:'Проверка недоступна',confirmed:'Подтверждено',disputed:'Оспорено',needed:'Открыт',claimed:'В работе',waiting:'Ожидает ответа',done:'Готово',partial:'Частичный ответ',blocked:'Заблокирован',dead_end:'Тупик'};
+let boardSnapshot='';
+const boardSelected=()=>location.hash==='#board';
+function selectView(){
+  const board=boardSelected();
+  $('journal-panel').hidden=board;
+  $('board-panel').hidden=!board;
+  const active=$(board?'board-link':'journal-link'),other=$(board?'journal-link':'board-link');
+  active.setAttribute('aria-current','page');other.removeAttribute('aria-current');
+}
+function renderBoard(board=[]){
+  const list=$('board-list'),snapshot=JSON.stringify(board);
+  $('board-empty').hidden=board.length>0;
+  if(snapshot===boardSnapshot)return;
+  boardSnapshot=snapshot;
+  const expanded=new Set(Array.from(list.querySelectorAll('details[open]'),d=>d.dataset.sourceId));
+  list.innerHTML=board.slice().reverse().map(b=>{
+    const sources=b.sources||(b.source?[b.source]:[]);
+    const details=sources.map((src,i)=>{const id=b.id+'-'+i;
+      const files=Object.entries(src.artifact_hashes||{}).map(([p,h])=>escapeHtml(p)+' · '+escapeHtml(h)).join('<br>');
+      return '<details data-source-id="'+escapeHtml(id)+'"'+(expanded.has(id)?' open':'')+'><summary>'+
+        (files?'Результат теста':'Цитата из источника')+' · #'+escapeHtml(b.id)+' ('+(i+1)+')</summary><blockquote>'+
+        escapeHtml(src.content)+'</blockquote>'+(files||escapeHtml(src.url||''))+'</details>'}).join('');
+    const notes=(b.comments||[]).map(c=>'<div>'+escapeHtml(c.author)+(c.to_task?' → '+escapeHtml(c.to_task):'')+' · '+escapeHtml(c.text)+'</div>').join('');
+    const reason=b.receipt?.decision?.reason;
+    const reviewer=b.receipt?.checker||b.reviewer;
+    const origin=(b.entry_ids||(b.reply_to?[b.reply_to]:[])).map(id=>'<button type="button" data-board-origin="'+escapeHtml(id)+'">К записи №'+escapeHtml(id)+'</button> ').join('');
+    const assignment=b.role?'<div>'+escapeHtml(b.author)+' → '+escapeHtml(b.role)+(b.responder?' · '+escapeHtml(b.responder):'')+'</div>':'';
+    const rationale=[b.reason,b.coverage,...(b.findings||[])].filter(Boolean).map(x=>'<div>'+escapeHtml(x)+'</div>').join('');
+    return '<div class="board-entry" id="board-entry-'+escapeHtml(b.id)+'"><span class="board-kind '+escapeHtml(b.kind)+'">№'+escapeHtml(b.id)+' · '+escapeHtml(boardKinds[b.kind]||b.kind)+'</span><div class="board-text">'+origin+assignment+escapeHtml(b.text)+rationale+' <span class="board-author">— '+escapeHtml(b.author||'')+
+      (b.status?' · '+escapeHtml(boardStatuses[b.status]||b.status):'')+(reviewer?' · '+escapeHtml(agentKey(reviewer)):'')+'</span>'+details+notes+(reason?'<div>'+escapeHtml(reason)+'</div>':'')+
+      (b.answer?'<blockquote>'+escapeHtml(b.answer)+'</blockquote>':'')+'</div></div>'
+  }).join('')}
+$('board-list').addEventListener('click',event=>{
+  const button=event.target.closest('[data-board-origin]');
+  if(button)$('board-entry-'+button.dataset.boardOrigin)?.scrollIntoView({block:'center'});
+});
+const parents=new Map(),postRequests=new Map(),checkers=new Set();
+function resetExchanges(){
+  parents.clear();postRequests.clear();checkers.clear();
+  for(const group of ['peer','review']){
+    $(group+'-exchanges').replaceChildren();$(group+'-empty').hidden=false;
+  }
+}
+function exchange(group,e,title,body=''){
+  const row=document.createElement('div');row.className='exchange-row';
+  const time=document.createElement('time');time.textContent=clock(e.time);
+  const label=document.createElement('strong');label.textContent=title;row.append(time,label);
+  if(body){const p=document.createElement('p');p.textContent=body;row.appendChild(p)}
+  $(group+'-empty').hidden=true;$(group+'-exchanges').prepend(row);
+}
+const sameWorker=(a,b)=>a.split(':').slice(0,2).join(':')===b.split(':').slice(0,2).join(':');
+function exchangeEvent(e){
+  if(e.event==='goal_candidate')return exchange('review',e,agentKey(e.author)+' предложил итог',e.answer);
+  if(e.event==='finish_proposed')return exchange('peer',e,agentKey(e.author)+' предложил итог · №'+e.entry_id,e.coverage);
+  if(e.event==='finish_reviewed')return exchange('review',e,agentKey(e.reviewer||'')+' → №'+e.entry_id,
+    (boardStatuses[e.status]||e.status)+' '+(e.findings||[]).join('\n'));
+  if(e.event==='task_posted'&&e.parent){
+    const sender=e.requested_by?agentKey(e.requested_by):e.parent;
+    parents.set(e.task,sender);
+    return exchange('peer',e,sender+' → '+e.task,(e.task.includes('.peer~')?'Вопрос: ':'Подзадача: ')+e.goal);
+  }
+  if(e.event==='task_claimed'&&parents.has(e.task))
+    return exchange('peer',e,e.task+' взял задачу от '+parents.get(e.task));
+  if(e.event==='result_delivered')
+    return exchange('peer',e,e.sender+' → '+agentKey(e.recipient),'Результат в контексте исполнителя ('+(boardStatuses[e.status]||e.status)+'): '+e.text);
+  if(e.event==='llm_request'){
+    const key=(e.session||'').split(':').slice(1).join(':');
+    if(key.startsWith('v:')&&!checkers.has(key)){
+      checkers.add(key);return exchange('review',e,'Началась проверка задачи '+key.split(':')[1],agentKey(key));
+    }
+  }
+  if(e.event==='verified')return exchange('review',e,'Результат задачи '+e.task+' подтверждён');
+  if(e.event==='verify_failed')return exchange('review',e,'Результат задачи '+e.task+' отклонён',(e.problems||[]).join('\n'));
+  if(e.event==='verification_unavailable')return exchange('review',e,'Проверка задачи '+e.task+' недоступна');
+  if(e.event==='tool_started'&&e.tool==='board_post')postRequests.set(e.task,e.arguments||{});
+  if(e.event!=='tool_finished')return;
+  const group=/^[vq]:/.test(e.task)?'review':'peer',reader=agentKey(e.task),result=e.board_result;
+  if(e.tool==='board_post'){
+    const args=postRequests.get(e.task);postRequests.delete(e.task);
+    if(result?.posted&&args?.to_task)return exchange(group,e,reader+' → '+args.to_task+' · запись №'+args.entry_id,args.text);
+    if(result?.posted&&args?.entry_id&&result.target_author&&!sameWorker(result.target_author,e.task))
+      return exchange(group,e,reader+' → '+agentKey(result.target_author)+' · комментарий к записи №'+args.entry_id,args.text);
+  }
+  if(e.tool==='read_board_source'&&result?.author&&!sameWorker(result.author,e.task))
+    return exchange(group,e,reader+' прочитал источник от '+agentKey(result.author)+' · №'+result.entry_id,result.content);
+  if(e.tool==='read_task_result'&&result?.task_id&&result.task_id!==e.task.split(':')[1])
+    return exchange(group,e,reader+' прочитал результат '+result.task_id,result.content);
+}
 // A task's state as a person reads it: who is on it and what it waits for.
 function taskState(t){
   if(t.status==='claimed')return t.phase==='verifying'?['checking','being checked']:['working','working'];
@@ -924,11 +1046,13 @@ function eventView(e){
   if(kind==='paused'||kind==='resumed'||kind==='replan'||kind==='interrupt_requested'||kind==='pause_requested'||kind==='resume_requested')return addLog(e.time,'Control',kind+(e.reason?' · '+e.reason:''));
 }
 async function api(path,options={}){const response=await fetch(path,options);let data=await response.json();if(!response.ok)throw new Error(data.detail||'Request failed');return data}
-function setStatus(s){currentStatus=s.status;const labels={starting:'Starting',running:'Running',paused:'Paused',interrupted:'Interrupted',completed:'Completed',partial:'Partial result',failed:'Failed',needs_attention:'Needs input',budget_exhausted:'Budget exhausted'};
+function setStatus(s,fullBoard){currentStatus=s.status;const labels={starting:'Starting',running:'Running',paused:'Paused',interrupted:'Interrupted',completed:'Completed',partial:'Partial result',failed:'Failed',needs_attention:'Needs input',budget_exhausted:'Budget exhausted'};
   const c=s.collective;const coll=(s.tasks_total?' · tasks '+s.tasks_done+'/'+s.tasks_total:'')+(c?' · collective '+c.size+'/'+c.width:'');
   const collTitle=c?('Last collective: '+c.role+' — '+(c.families||[]).filter(Boolean).join(', ')+(c.reason?'\nNarrowed: '+c.reason:'')):'';
   $('run-status').innerHTML='<span class="status-dot '+escapeHtml(s.status)+'"></span><span title="'+escapeHtml(collTitle)+'">'+escapeHtml(labels[s.status]||s.status)+' · '+escapeHtml(s.phase||'')+' · calls '+escapeHtml(s.calls||0)+escapeHtml(coll)+'</span>';
-  renderBoard(s.board);renderTasks(s.tasks);
+  $('board-count').textContent=s.board_total??s.board?.length??0;
+  if(fullBoard)renderBoard(s.board);
+  renderTasks(s.tasks);
   $('pause-button').disabled=!s.running||s.paused;$('resume-button').disabled=!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;$('delete-button').disabled=false;
   if(['completed','partial'].includes(s.status)&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Swarm result',s.draft,'result')}
   if(['failed','partial','needs_attention','budget_exhausted'].includes(s.status)&&s.error)showError(s.error);
@@ -939,11 +1063,17 @@ async function refreshRuns(){const data=await api('/v1/swarm/runs');const select
   if(!initialized&&!runId&&!newRunMode&&data.runs.length)runId=data.runs[0].id;
   initialized=true;select.value=runId||'';if(runId!==old)resetFeed();
 }
-function resetFeed(){offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.</p></div>';showError('');renderBoard([]);renderTasks([])}
-async function poll(){if(pollInFlight||!runId)return;pollInFlight=true;try{
-  const [status,events]=await Promise.all([api('/v1/swarm/runs/'+runId),api('/v1/swarm/runs/'+runId+'/events?offset='+offset)]);
-  for(const e of events.events)eventView(e);offset=events.next_offset;setStatus(status);
-}catch(err){showError(err.message)}finally{pollInFlight=false}}
+function resetFeed(){resetExchanges();offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.</p></div>';showError('');renderBoard([]);$('board-count').textContent='';$('board-panel').scrollTop=0;renderTasks([])}
+async function poll(){if(pollInFlight||!runId)return;pollInFlight=true;
+  const id=runId,fullBoard=boardSelected(),path='/v1/swarm/runs/'+id;
+  try{
+    const [status,events]=await Promise.all([api(path+(fullBoard?'?full_board=true':'')),api(path+'/events?offset='+offset)]);
+    if(id!==runId)return;
+    for(const e of events.events){exchangeEvent(e);eventView(e)}
+    offset=events.next_offset;setStatus(status,fullBoard);
+  }catch(err){if(id===runId)showError(err.message)}finally{pollInFlight=false;
+    if(id!==runId||fullBoard!==boardSelected())poll()}}
+window.addEventListener('hashchange',()=>{selectView();poll()});selectView();
 async function send(){const text=$('message').value.trim();if(!text||busy)return;busy=true;$('send-button').disabled=true;showError('');try{
   if(!runId){const state=await api('/v1/swarm/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:text})});runId=state.id;newRunMode=false;localStorage.setItem('waypost-swarm-run',runId);resetFeed();await refreshRuns()}
   else await api('/v1/swarm/runs/'+runId+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});

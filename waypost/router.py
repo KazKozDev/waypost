@@ -296,6 +296,20 @@ class Router:
             return False
         return True
 
+    def capacity(self, tokens: int = 6000, tools: bool = True) -> list[Offering]:
+        """The offerings that could take a request of this size right now,
+        by the checks a real plan makes: policy, breaker, quota, caps."""
+        from .classify import classify_l0
+        from .schemas import ChatMessage
+
+        probe = {"type": "function", "function": {"name": "probe", "parameters": {"type": "object"}}}
+        req = ChatRequest(messages=[ChatMessage(role="user", content="capacity")],
+                          max_tokens=1536, tools=[probe] if tools else None)
+        profile = classify_l0(req)
+        profile.est_output_tokens = min(1536, tokens)
+        profile.est_input_tokens = max(0, tokens - profile.est_output_tokens)
+        return [o for o in self.registry.usable() if self._passes(o, req, profile)]
+
     # ------------------------------------------------------------- score
     def _score(
         self,

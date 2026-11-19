@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 
 from .store import RunStore
@@ -85,7 +86,7 @@ class SwarmService:
         except (ValueError, KeyError, OSError):
             return False
 
-    def status(self, run_id: str) -> dict:
+    def status(self, run_id: str, *, full_board: bool = False) -> dict:
         directory = self.directory(run_id)
         state_path = directory / "state.json"
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -93,6 +94,7 @@ class SwarmService:
         status = state.get("status", "starting")
         if status in {"starting", "running", "paused"} and not self._running(directory):
             status = "interrupted"
+        board = state.get("board", [])
         return {"id": run_id, "status": status, "phase": state.get("phase"),
                 "round": state.get("round"), "calls": state.get("calls", 0),
                 "task": state.get("task") or (directory / "task.txt").read_text(),
@@ -101,7 +103,7 @@ class SwarmService:
                 "pending_messages": control.get("messages", []),
                 "running": self._running(directory),
                 "monitor": state.get("monitor", [])[-5:],
-                "board": state.get("board", [])[-60:],
+                "board": board if full_board else board[-60:], "board_total": len(board),
                 "tasks": self._task_view(state),
                 "collective": state.get("collective_last"),
                 "tasks_total": len(state.get("tasks", {})),
@@ -151,7 +153,17 @@ class SwarmService:
                 item["arguments"] = {k: (v[:500] + "…" if isinstance(v, str) and len(v) > 500 else v)
                                      for k, v in item.get("arguments", {}).items()}
             if item.get("event") == "tool_finished":
-                item["observation"] = str(item.get("observation", ""))[:1500]
+                raw = str(item.get("observation", ""))
+                if item.get("tool") in ("read_board_source", "read_task_result", "board_post"):
+                    try:
+                        result = json.loads(raw)
+                    except ValueError:
+                        result = None
+                    if isinstance(result, dict) and not result.get("error"):
+                        item["board_result"] = {k: result[k] for k in
+                            ("entry_id", "task_id", "posted", "author", "target_author", "version", "status") if k in result}
+                        item["board_result"]["content"] = str(result.get("content", ""))[:2000]
+                item["observation"] = raw[:1500]
             if item.get("event") == "invalid_output":
                 item.pop("output", None)
             events.append(item)
@@ -186,6 +198,60 @@ class SwarmService:
         RunStore(directory).event("resume_requested")
         if not self._running(directory):
             self._launch(directory, resume=True)
+
+    # ------------------------------------------------- the app's lifetime
+    def _run_dirs(self) -> list[Path]:
+        return [d for d in sorted(self.root.iterdir()) if d.is_dir() and RUN_ID.fullmatch(d.name)]
+
+    def _pid(self, directory: Path) -> int | None:
+        try:
+            return json.loads((directory / "process.json").read_text())["pid"]
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def suspend_all(self, grace_s: float = 3.0) -> list[str]:
+        """The app is closing: every run at work stops with its work saved,
+        to go on when the app opens again. Runs used to outlive the app and
+        keep working, and waiting, with nobody there."""
+        live = [d for d in self._run_dirs() if self._running(d)]
+        for directory in live:
+            store = RunStore(directory)
+            store.update_control(interrupt=True, app_closed=True)
+            store.event("app_closed")
+        # The engine stops itself at its next check; one waiting on a model
+        # call is ended. Its state is saved after every step.
+        deadline = time.monotonic() + grace_s
+        while time.monotonic() < deadline and any(self._running(d) for d in live):
+            time.sleep(0.1)
+        for directory in live:
+            if self._running(directory) and (pid := self._pid(directory)):
+                for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 1.0)):
+                    try:
+                        os.killpg(pid, sig)  # launched with start_new_session
+                    except OSError:
+                        break
+                    end = time.monotonic() + wait
+                    while time.monotonic() < end and self._running(directory):
+                        time.sleep(0.1)
+                    if not self._running(directory):
+                        break
+            if (pid := self._pid(directory)) in self._processes:
+                self._processes.pop(pid).poll()
+        return [d.name for d in live]
+
+    def resume_suspended(self) -> list[str]:
+        """The app is open again: the runs it stopped on closing go on from
+        where they were (a paused one stays paused)."""
+        resumed = []
+        for directory in self._run_dirs():
+            store = RunStore(directory)
+            if not store.control().get("app_closed") or self._running(directory):
+                continue
+            store.update_control(interrupt=False, app_closed=False)
+            store.event("app_reopened")
+            self._launch(directory, resume=True)
+            resumed.append(directory.name)
+        return resumed
 
     def delete(self, run_id: str):
         """Stop the run if it is still working, then remove it with its files."""

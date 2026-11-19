@@ -225,6 +225,8 @@ class Offering:
             return False
         if self.is_local and not self.runtime_available:
             return False
+        if _ENV_REF.search(self.base_url):
+            return False  # its URL needs a value that is not set
         if self.is_local or not self.api_key_env:
             return True
         return bool(self.api_key)
@@ -246,6 +248,17 @@ def is_cloud_ollama_model(model_id: str) -> bool:
 
 
 _CAP_MAP = {c.value: c for c in Capability}
+
+
+_ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)\}")
+
+
+def _expand(url: str) -> str:
+    """${NAME} in a provider URL from the environment or the keychain, the
+    way keys are found: Cloudflare puts the account ID in the path. An
+    unknown name is left as it is, and the offering is not usable."""
+    return _ENV_REF.sub(lambda m: os.environ.get(m.group(1)) or keychain.get(m.group(1))
+                        or m.group(0), url)
 
 
 def _parse_offering(provider: dict, model: dict) -> Offering:
@@ -272,7 +285,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
     return Offering(
         provider=provider["name"],
         model_id=model["id"],
-        base_url=provider["base_url"],
+        base_url=_expand(provider["base_url"]),
         api_key_env=provider.get("api_key_env"),
         api_key_envs=list(provider.get("api_key_envs", [])),
         tier=Tier(model.get("tier", "M")),

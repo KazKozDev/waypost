@@ -708,9 +708,22 @@ async def lifespan(app: FastAPI):
         worker.start()
     app.state.batch_worker = worker
 
+    # The swarm works only while the app is open: runs the app stopped when
+    # it closed go on now.
+    try:
+        if resumed := app.state.swarm_service.resume_suspended():
+            log.info("swarm: resumed %d run(s) stopped when the app closed", len(resumed))
+    except Exception as exc:  # noqa: BLE001 - the router starts regardless
+        log.warning("swarm: could not resume runs: %s", exc)
+
     try:
         yield
     finally:
+        try:
+            if stopped := await asyncio.to_thread(app.state.swarm_service.suspend_all):
+                log.info("swarm: stopped %d run(s) until the app opens again", len(stopped))
+        except Exception as exc:  # noqa: BLE001 - shutdown goes on regardless
+            log.warning("swarm: could not stop runs: %s", exc)
         await control.stop()
         if worker is not None:
             await worker.stop()
@@ -3719,6 +3732,22 @@ async def swarm_page():
     return HTMLResponse(render_swarm_html())
 
 
+@app.get("/v1/capacity")
+async def capacity(tokens: int = 6000, tools: bool = True):
+    """How many models could take a request of this size right now, by the
+    same checks a real plan makes (policy, breaker, quota, capabilities).
+
+    The swarm used to run a fixed two agents whatever was free: idle when
+    six models had headroom, queueing on Mistral's 2 a minute when none had.
+    """
+    ready = app.state.router.capacity(tokens=tokens, tools=tools)
+    local = [o.key for o in ready if o.is_local]
+    cloud = [o.key for o in ready if not o.is_local]
+    providers = {o.provider for o in ready if not o.is_local}
+    return {"ready": len(cloud) + (1 if local else 0), "cloud": cloud, "local": local,
+            "providers": sorted(providers), "tokens": tokens}
+
+
 @app.get("/v1/swarm/runs")
 async def swarm_runs():
     return {"runs": app.state.swarm_service.list_runs()}
@@ -3737,9 +3766,9 @@ async def swarm_create(payload: dict = Body(...)):
 
 
 @app.get("/v1/swarm/runs/{run_id}")
-async def swarm_status(run_id: str):
+async def swarm_status(run_id: str, full_board: bool = False):
     try:
-        return app.state.swarm_service.status(run_id)
+        return app.state.swarm_service.status(run_id, full_board=full_board)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

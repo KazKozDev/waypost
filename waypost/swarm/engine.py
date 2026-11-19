@@ -15,8 +15,12 @@ import httpx
 from pydantic import ValidationError
 
 from .coordinator import CoordinatorMixin
+from . import claims
+from .evidence import board_attachment, observations
+from .excerpt import page_excerpt, stalled_research_sources, terms_of
+from .native import NATIVE_RULES, PROSE_REPLY, tool_specs
 from .stigmergy import StigmergyMixin
-from .llm import Budget, BudgetExceeded, RunInterrupted, SwarmsBackend, parse_json
+from .llm import Budget, BudgetExceeded, RunInterrupted, SwarmsBackend, TaskTimeLimit, parse_json
 from .models import (Action, DraftChoice, Plan, PlanChoice, ProgressDecision, Rebuttal, Review,
                      ReviewConsensus, SwarmConfig)
 from .store import RunStore
@@ -28,6 +32,31 @@ Never claim you ran a tool or verified something unless a tool observation prove
 State missing information and limitations. Use the user's language for the deliverable.
 Return ONLY a JSON object matching the supplied schema, without markdown fences.
 """
+
+
+# Tools that change what the swarm does: new work, a finish, board posts.
+ENGINE_WRITE_TOOLS = ("ask_peer", "propose_finish", "board_post")
+
+
+def _engine_tools_for(key: str, swarm: bool) -> set[str]:
+    """What an agent may change in the swarm. An independent checker or a
+    conflict voter only judges: a question or an addressed objection it
+    sent used to put the task it checked on hold, throw its verdict away and
+    cost the author an attempt. It may still add evidence to a claim on the
+    board (see _checker_comment_only). The reviewer of a whole-goal proposal
+    is the exception: finding what is still missing is its job, so it may ask
+    a specialist and object on an entry — but never propose its own answer."""
+    if not swarm or not key.startswith(("v:", "q:")):
+        return set(ENGINE_WRITE_TOOLS)
+    if key.startswith("v:") and ":proposal" in key:
+        return {"ask_peer", "board_post"}
+    return {"board_post"}
+
+
+def _checker_comment_only(key: str, swarm: bool) -> bool:
+    """A checker's board_post: a comment or a source on an existing entry,
+    never a new post, an addressed message or a resolution."""
+    return swarm and key.startswith(("v:", "q:")) and ":proposal" not in key
 
 
 READ_ONLY_TOOLS = {"read_file", "list_files", "run_python", "run_artifact", "web_search", "fetch_url", "read_observation", "read_task_result"}
@@ -80,6 +109,10 @@ class ModelUnavailable(RuntimeError):
 # the local model spent 12+ minutes just reading, and another run queued
 # behind it. The files are on disk; the agent can read them again.
 HISTORY_TEXT_LIMIT = 1500
+# The evidence index a swarm agent sees: its latest observations, briefly.
+# All of them, 300 chars each, was 12k chars by step 27.
+EVIDENCE_SHOWN = 12
+EVIDENCE_PREVIEW = 100
 
 
 # The latest observation is what the agent is working from: it must see it
@@ -88,7 +121,9 @@ HISTORY_TEXT_LIMIT = 1500
 LATEST_OBSERVATION_LIMIT = 16000
 
 
-def _compact_history(history: list) -> list:
+def _compact_history(history: list, terms: set[str] | None = None) -> list:
+    """With terms, a long web page seen last comes as its relevant
+    paragraphs (see excerpt.py); anything else the agent read last, whole."""
     def clip(text, limit=HISTORY_TEXT_LIMIT):
         text = str(text)
         if len(text) <= limit:
@@ -99,7 +134,11 @@ def _compact_history(history: list) -> list:
     compact = []
     for index, item in enumerate(history):
         if index == last_observation:
-            compact.append({**item, "observation": clip(item["observation"], LATEST_OBSERVATION_LIMIT)})
+            before = history[index - 1].get("action", {}) if index else {}
+            excerpt = (page_excerpt(item["observation"], terms)
+                       if terms is not None and before.get("tool") == "fetch_url" else None)
+            compact.append({**item, "observation": excerpt or clip(item["observation"],
+                                                                   LATEST_OBSERVATION_LIMIT)})
             continue
         if "action" in item:
             action = dict(item["action"])
@@ -113,6 +152,46 @@ def _compact_history(history: list) -> list:
         else:
             compact.append(item)
     return compact
+
+
+# What read_observation gives back at a time.
+REREAD_CHARS = 8000
+
+
+def _reread(stored: str, observation_id: str, offset: int) -> str:
+    """Part of an earlier observation. A page comes back as its text: the
+    stored JSON re-wrapped in JSON doubled every escape (é as \\\\u00e9) and
+    a live agent's re-read of a page was 20000 chars of it in each prompt."""
+    try:
+        data = json.loads(stored)
+    except (TypeError, ValueError):
+        data = None
+    text = data["content"] if isinstance(data, dict) and isinstance(data.get("content"), str) else stored
+    out = {"observation_id": observation_id, "offset": offset, "total_chars": len(text),
+           "content": text[offset:offset + REREAD_CHARS]}
+    if isinstance(data, dict) and data.get("url"):
+        out["url"] = data["url"]
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _observation_digest(observation: str) -> str:
+    """What an observation says, for spotting an agent that learns nothing
+    new: a page fetched again is the same page, whatever its fetched_at."""
+    try:
+        data = json.loads(observation)
+    except (TypeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        data = {k: v for k, v in data.items() if k not in ("fetched_at", "cache_hit", "freshness_class")}
+        observation = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(str(observation).encode()).hexdigest()[:16]
+
+
+def _brief_evidence(entry: dict) -> dict:
+    """One evidence index line as an agent's prompt shows it."""
+    return {"observation_id": entry.get("observation_id"), "tool": entry.get("tool"),
+            "arguments": {k: str(v)[:EVIDENCE_PREVIEW] for k, v in (entry.get("arguments") or {}).items()},
+            "preview": str(entry.get("preview", ""))[:EVIDENCE_PREVIEW]}
 
 
 def _normalize_task_ids(value):
@@ -157,8 +236,18 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         self.store = RunStore(Path(directory))
         self.config = config or SwarmConfig()
         self.backend_factory = backend_factory
-        self._board_lock = threading.Lock()
+        self._state_lock = threading.RLock()
+        self._queue_changed = threading.Event()
         self._memory_cache: list[dict] | None = None
+
+    @property
+    def _board_lock(self):
+        """The same lock as budget.lock. Two locks over one state left
+        tasks written under one and read under the other; one lock is held
+        for every change to tasks, records and the board, and by the
+        checkpoint that saves them."""
+        budget = getattr(self, "budget", None)
+        return budget.lock if budget is not None else self._state_lock
 
     def run(self, task: str | None = None, *, resume: bool = False,
             acknowledge_interrupted_tools: bool = False, base_url: str | None = None) -> dict:
@@ -225,7 +314,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         self.state.setdefault("board", [])
         if self.config.engine == "swarm":
             self.state["swarm_schema_version"] = 2
-        self.budget = Budget(self.config, self.state, self.store)
+        self.budget = Budget(self.config, self.state, self.store, lock=self._state_lock)
         self.state["status"] = "running"
         self.state.pop("error", None)
         self.budget.checkpoint()
@@ -273,10 +362,26 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                 self.state["monitor_guidance"] = str(exc)
                                 self.store.event("replan", reason=str(exc), round=self.state["round"])
                 if self.state["status"] in {"completed", "partial", "needs_attention", "failed"}:
-                    break
+                    # The swarm delivers a goal as soon as it is over; what the
+                    # user wrote meanwhile is read next, in this same run.
+                    if not (self.config.engine == "swarm" and self.store.control().get("messages")):
+                        break
                 self.budget.checkpoint()
         except BudgetExceeded as exc:
             self.state.update(status="budget_exhausted", error=str(exc))
+            if self.config.engine == "swarm" and not (self.state.get("draft") or "").strip():
+                # The run's time is over, not its work: hand over what the
+                # agents found rather than an empty page.
+                if found := self._final_found():
+                    self.state["draft"] = ("Not finished: the run ended before this answer was checked; "
+                                           "everything in it is unconfirmed.\n\n" + found
+                                           + f"\n\n---\nPartial result: {exc}")
+                    self.state["status"] = "partial"
+                elif found := self._partial_results():
+                    self.state["draft"] = ("The run's time ran out before the final answer; below is "
+                                           "what the agents found.\n\n" + found
+                                           + f"\n\n---\nPartial result: {exc}")
+                    self.state["status"] = "partial"
         except (RunInterrupted, KeyboardInterrupt):
             self.state.update(status="interrupted", error="Interrupted by user")
         except NeedsInput as exc:
@@ -612,7 +717,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         self.state["status"] = "partial" if self.config.engine == "swarm" else "completed"
         self.store.event("autonomous_finish", reason=reason, findings=findings[:12])
 
-    def _post(self, kind: str, text: str, author: str) -> int | None:
+    def _post(self, kind: str, text: str, author: str, *, source: dict | None = None) -> int | None:
         """Write to the shared board. Bounded text; a no-op with board=False."""
         if not self.config.board or kind not in BOARD_KINDS or not str(text).strip():
             return None
@@ -620,9 +725,25 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             board = self.state.setdefault("board", [])
             entry = {"id": len(board) + 1, "kind": kind, "text": str(text)[:BOARD_TEXT_LIMIT],
                      "author": author, "round": self.state.get("round", 1)}
+            if source:
+                entry["source"] = source
+                for previous in board:
+                    if (previous.get("source") == source and previous["author"] == author
+                            and previous["text"] == entry["text"] and previous["kind"] == kind):
+                        return previous["id"]
             board.append(entry)
         self.store.event("board_post", **{k: v for k, v in entry.items() if k != "kind"}, entry_kind=kind)
         return entry["id"]
+
+    def _publish_claim(self, task, key, text, attachments, *, entry_id=None, dependencies=()):
+        if not text or not text.strip():
+            raise ValueError("A claim needs text")
+        with self.budget.lock, self._board_lock:
+            entry = claims.publish(self.state.setdefault("board", []), task["id"],
+                                   self.state.get("requirements_revision", 0), key, text, [{**a, "record_key": key} for a in attachments],
+                                   entry_id=entry_id, dependencies=dependencies)
+            entry.setdefault("round", self.state.get("round", 1))
+            return entry["id"]
 
     def _board_view(self) -> list[dict]:
         """What goes into every prompt: all decisions, assumptions and dead
@@ -631,11 +752,19 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         if not self.config.board:
             return []
         with self._board_lock:
-            board = list(self.state.get("board", []))
+            board = [dict(e) for e in self.state.get("board", [])]
         facts = [e for e in board if e["kind"] == "fact"][-BOARD_FACTS_SHOWN:]
         others = [e for e in board if e["kind"] != "fact"][-BOARD_OTHERS_SHOWN:]
         shown = sorted(facts + others, key=lambda e: e["id"])
-        return [{"kind": e["kind"], "text": e["text"], "author": e["author"]} for e in shown]
+        return [{"kind": e["kind"], "text": e["text"][:2000] if e["kind"] == "proposal" else e["text"],
+                 "author": e["author"], "id": e["id"],
+                 **{k: e[k] for k in ("reply_to", "role", "reason", "coverage", "entry_ids", "findings") if e.get(k)},
+                 **({"entry_id": e["id"], "source_url": e["source"].get("url"),
+                     "version": e.get("version", 1), "sources_count": len(claims.sources(e))} if e.get("source") else {}),
+                 **({"status": e["status"]} if "status" in e else {}),
+                 **({"answer": e["answer"][:500], "task_id": e["task_id"]} if e.get("answer") else {}),
+                 **({"latest_comment": e["comments"][-1]} if e.get("comments") else {})}
+                for e in shown]
 
     # ------------------------------------------------------------- memory
     @staticmethod
@@ -750,7 +879,8 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
     def _append_assumptions(self):
         if self.state.get("assumptions_appended"):
             return
-        assumptions = [e["text"] for e in self.state.get("board", []) if e["kind"] == "assumption"]
+        assumptions = [e["text"] for e in self.state.get("board", [])
+                       if e["kind"] == "assumption" and e.get("status") != "resolved"]
         if assumptions and self.state.get("draft"):
             self.state["draft"] += "\n\n---\nSwarm assumptions:\n" + "\n".join("- " + a for a in assumptions[:12])
             self.state["assumptions_appended"] = True
@@ -806,9 +936,15 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         return members
 
     def _structured_answer(self, role, instruction, context, schema, avoid_families=None,
-                           max_failures=3, tier_hint=None, prefer_model=None, meta=None):
+                           max_failures=3, tier_hint=None, prefer_model=None, meta=None,
+                           tools=None, deadline=None, accept_prose=False):
         prompt = context
-        system = RULES + instruction + "\nSCHEMA:\n" + json.dumps(schema.model_json_schema())
+        if tools:
+            # The functions carry the structure; a JSON schema and "return
+            # only JSON" beside them is what models argued with.
+            system = NATIVE_RULES + instruction
+        else:
+            system = RULES + instruction + "\nSCHEMA:\n" + json.dumps(schema.model_json_schema())
         attempt = 0
         failures = 0
         outage_started: float | None = None
@@ -816,9 +952,14 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         while True:
             if self.store.control().get("messages"):
                 raise ReplanRequested("User correction pending")
+            if deadline is not None and deadline() <= 0:
+                # Retries must not outlive the task's time either.
+                raise TaskTimeLimit("its time ran out while waiting for a model")
             try:
                 extra = {k: v for k, v in (("avoid_families", avoid_families), ("tier_hint", tier_hint),
-                                           ("prefer_model", prefer_model)) if v}
+                                           ("prefer_model", prefer_model), ("tools", tools)) if v}
+                if deadline is not None and (left := deadline()) != float("inf"):
+                    extra["deadline_s"] = left
                 raw = self.backend.ask(role, system, prompt, schema=schema.model_json_schema(), **extra)
             except (RunInterrupted, BudgetExceeded, ReplanRequested):
                 raise
@@ -843,6 +984,9 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                     raise ModelUnavailable(f"{role}: no model answered after {failures} tries ({detail})") from exc
                 time.sleep(self.RETRY_BACKOFF_S * failures)
                 continue
+            if tools and accept_prose and raw.strip() and not raw.lstrip().startswith("{"):
+                # A write-up asked for at the end of a task: its text is the answer.
+                return schema.model_validate({"kind": "final", "answer": raw.strip()}), getattr(raw, "family", None)
             try:
                 value = schema.model_validate(_normalize_task_ids(parse_json(raw)))
                 plan = value if isinstance(value, Plan) else getattr(value, "repair", None)
@@ -878,9 +1022,12 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                                           "round": self.state["round"]}
                     self._monitor("invalid_structured_output",
                                   f"{role} repeatedly returned invalid {schema.__name__}: {str(exc)[:500]}")
-                prompt = (context + "\nYour previous output was invalid. Correct it."
-                          + "\nPREVIOUS OUTPUT:\n" + raw[:8000]
-                          + "\nERROR: " + str(exc)[:2000])
+                if tools:
+                    prompt = context + "\n" + PROSE_REPLY + "\nYOUR TEXT:\n" + raw[:2000]
+                else:
+                    prompt = (context + "\nYour previous output was invalid. Correct it."
+                              + "\nPREVIOUS OUTPUT:\n" + raw[:8000]
+                              + "\nERROR: " + str(exc)[:2000])
 
     def _set_plan(self, plan: Plan):
         self.state["plan"] = plan.model_dump()
@@ -994,18 +1141,61 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 if errors:
                     raise next((e for e in errors if isinstance(e, BudgetExceeded)), errors[0])
 
+    def _excerpt_terms(self, key: str, record: dict) -> set[str]:
+        """What makes a paragraph of a page relevant to this agent: its task
+        and the queries it searched with."""
+        task = self.state.get("tasks", {}).get(key.split(":")[1] if ":" in key else "", {})
+        queries = [str((h.get("action") or {}).get("arguments", {}).get("query", ""))
+                   for h in record["history"] if (h.get("action") or {}).get("tool") == "web_search"]
+        return terms_of(task.get("goal", ""), *queries[-6:])
+
     def _worker(self, role, instruction, context, key, read_only=False, avoid_families=None,
                 max_failures=3, tier_hint=None):
         with self.budget.lock:
             record = self.state["records"].setdefault(key, {"history": [], "steps": 0, "status": "running"})
             if record["status"] == "done":
                 return record["answer"]
+        network = self.config.allow_network
+        own = None
+        engine_tools = _engine_tools_for(key, self.config.engine == "swarm")
+        participant = (self.state.get("tasks", {}).get(key.split(":")[1])
+                       if self.config.engine == "swarm" and key.startswith(("t:", "v:", "q:")) else None)
+        if self.config.engine == "swarm" and key.startswith("t:"):
+            own = self.state.get("tasks", {}).get(key.split(":")[1])
+            if own is not None and (own["children"] or own["depends_on"]):
+                # Combining others' results is not researching again: a live
+                # summary spent its 25 steps re-searching the five sources it
+                # had in hand and the run ended before it answered.
+                network = False
         tools = WorkspaceTools(self.store.workspace, "artifacts/" + key.replace(":", "/"),
-                               self.config.allow_python, self.config.allow_network, read_only=read_only)
+                               self.config.allow_python, network, read_only=read_only)
         # Models guess the year from their training data: a checker threw out
         # sources dated 2026 as "future-dated, hallucinated" on a 2026 run.
         today = datetime.now(timezone.utc).date().isoformat()
-        system_instruction = f"Today is {today}.\nYour specialty: {role}.\n" + instruction + "\nTOOLS:\n" + tools.describe(read_only) + "\nUse kind=tool to act or kind=final with answer when finished."
+        described = json.loads(tools.describe(read_only))
+        specs = None
+        if getattr(self.backend, "native_tools", False):
+            task = (self.state.get("tasks", {}).get(key.split(":")[1])
+                    if self.config.engine == "swarm" and key.startswith("t:") else None)
+            specs = tool_specs(set(described["tools"]), swarm=self.config.engine == "swarm",
+                               read_only=read_only, board=self.config.board,
+                               can_split=task is None or self._may_split(task),
+                               can_ask_peer=participant is not None and "ask_peer" in engine_tools,
+                               can_propose="propose_finish" in engine_tools,
+                               can_post="board_post" in engine_tools,
+                               integrates=task is None or bool(task["children"] or task["depends_on"] or task.get("questions")))
+            if task is not None and task.get("kind") not in ("build", "check", "auto"):
+                specs = [t for t in specs if t["function"]["name"] != "run_artifact"]
+            system_instruction = (
+                f"Today is {today}.\nYour specialty: {role}.\n" + instruction
+                + f"\nYour output directory: {described['your_output_directory']}; reads return up to "
+                  f"{described['read_limit_chars']} chars."
+                + "\nWherever these rules say kind=final, call finish; kind=split, call split; "
+                  "kind=dead_end, call dead_end; kind=conflict, call conflict; kind=tool, call that tool. "
+                  "The fields they name (answer, work_kind, checked_claims, winner, subtasks, between) "
+                  "are that call's arguments.")
+        else:
+            system_instruction = f"Today is {today}.\nYour specialty: {role}.\n" + instruction + "\nTOOLS:\n" + json.dumps(described) + "\nUse kind=tool to act or kind=final with answer when finished."
         system_instruction += ("\nEvery observation has an observation_id. Use read_observation with "
                                "{observation_id, offset} to retrieve earlier evidence. Keep working_summary "
                                "updated with findings, source IDs, constraints and open questions; it persists "
@@ -1017,40 +1207,127 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         system_instruction += ("\nTo inspect a dependency artifact, call read_file with its exact "
                                "workspace-relative path from dependency_artifacts. "
                                "Do not recreate a file just to inspect it.")
-        if self.config.board:
+        comment_only = _checker_comment_only(key, self.config.engine == "swarm")
+        if self.config.board and comment_only:
             system_instruction += ("\nShared board: the context's `board` is what the whole swarm has learned. "
-                                   "Do not repeat a dead_end or contradict a decision. To share with every agent, "
+                                   "Read any attachment with read_board_source({entry_id}); cite the "
+                                   "observation_id of that read. To add a source passage to a claim, call "
+                                   "board_post with {entry_id, text, observation_id, excerpt}. You judge: "
+                                   "objections go in your PROBLEMS verdict, not to the board.")
+        elif self.config.board:
+            system_instruction += ("\nShared board: the context's `board` is what the whole swarm has learned. "
+                                   "Read earlier decisions and explain any disagreement on their entry. To share with every agent, "
                                    "call tool board_post with {\"kind\": fact|decision|assumption|dead_end, "
                                    "\"text\": \"...\"} — a fact you verified, a choice you made, an assumption, "
-                                   "or an approach that failed.")
+                                   "or an approach that failed. To attach a saved source passage, include "
+                                   "observation_id and its exact excerpt in board_post. Read any attachment "
+                                   "with read_board_source({entry_id}); cite the observation_id of that read. "
+                                   "For research you may also attach passages to claims when finishing via "
+                                   "checked_claims: [{claim, evidence: [{observation_id, excerpt}]}].")
+        if participant and self.config.board and "propose_finish" in engine_tools:
+            system_instruction += (" You share responsibility for the whole user_goal. Look at what other agents "
+                                   "are doing. When a finding changes the plan, direct a specialist with "
+                                   "ask_peer({question,kind,entry_id,reason}); continue your work. Reply to a "
+                                   "question, challenge a decision, or point to completed work with "
+                                   "board_post({kind:'decision',entry_id,text}); state your reason. Add to_task "
+                                   "to address an existing agent listed in active_tasks; read and respond to your inbox. "
+                                   "Set resolved=true with your explanation when settling an assumption. "
+                                   "If you can deliver the complete user goal, propose_finish({answer,coverage,work_kind}) "
+                                   "submits that answer to independent review. Then finish your own assignment. "
+                                   "Use these actions only when they advance the task.")
+        if own and self.config.board:
+            system_instruction += (" For research "
+                                   "and build, publish each claim with exact evidence from fetch_url or "
+                                   "run_artifact. Use entry_id when correcting a claim and depends_on_entries "
+                                   "for conclusions derived from earlier claims. To comment or add evidence "
+                                   "on a claim use board_post with entry_id and text.")
         if self.config.allow_python:
-            system_instruction += ("\nVerify by running, not by claiming: run the code and its tests with "
-                                   "run_python before you finish, and report the actual output.")
+            system_instruction += ("\nFor a code deliverable run run_artifact(path, tests_path if available) "
+                                   "and cite the actual output. Use run_python for independent calculations.")
         if read_only:
-            system_instruction += ("\nDo not modify deliverables: only read_file, list_files, run_python "
-                                   "(to check), web_search, fetch_url and board_post are allowed.")
+            system_instruction += ("\nDo not modify deliverables. You can inspect saved board sources and "
+                                   "observations, read files, check sources and run independent checks.")
+        deadline = self._task_deadline(key) if self.config.engine == "swarm" else None
         while self.config.max_steps is None or record["steps"] < self.config.max_steps:
             self.budget.check()
-            history = json.dumps(_compact_history(record["history"][-8:]), ensure_ascii=False)
-            live = {"board": self._board_view(), "working_summary": record.get("working_summary", ""),
-                    "evidence_index": record.get("evidence_index", [])[-100:]}
+            if deadline is not None and deadline() <= 0:
+                if self._run_ending():
+                    why = "the run is about to end"
+                elif (self._task_limit() or 0) and not self._in_synthesis_window():
+                    why = f"its {self._task_limit() or 0:.0f} s time limit is used up"
+                else:
+                    why = "the run's remaining time is kept for the final answer"
+                raise TaskTimeLimit(why)
+            swarm = self.config.engine == "swarm"
+            terms = self._excerpt_terms(key, record) if swarm else None
+            history = json.dumps(_compact_history(record["history"][-8:], terms), ensure_ascii=False)
+            # The swarm's board is already in the agent's brief: sending it a
+            # second time here doubled it in every prompt.
+            evidence = record.get("evidence_index", [])
+            research_worker = bool(network and own and (
+                own["kind"] == "research" or (own["kind"] == "auto" and not any(
+                    e.get("tool") in ("write_file", "run_artifact") for e in evidence))))
+            live = {"working_summary": record.get("working_summary", ""),
+                    "evidence_index": ([_brief_evidence(e) for e in evidence[-EVIDENCE_SHOWN:]]
+                                       if swarm else evidence[-100:])}
+            if not swarm:
+                live = {"board": self._board_view(), **live}
+            elif self.config.board and not own:
+                live["source_posts"] = [e for e in self._board_view() if "entry_id" in e]
+                if participant:
+                    live.update(self._shared_goal(participant))
+                    live["board"] = self._board_view()[-12:]
             worker_context = context
+            supplied_results = []
+            step_instruction, step_specs = system_instruction, specs
+            sources = None
             if self.config.engine == "swarm" and key.startswith("t:"):
                 task = self.state.get("tasks", {}).get(key.split(":")[1])
                 if task:
-                    worker_context = json.dumps(self._board_brief(task), ensure_ascii=False)
+                    brief = self._board_brief(task)
+                    with self.budget.lock:
+                        record["seen_messages"] = len(brief.get("inbox", []))
+                        record["seen_answers"] = [q["id"] for q in brief.get("peer_questions", [])
+                                                  if q["status"] in ("done", "partial", "blocked", "dead_end")]
+                    for field in ("peer_questions", "subtask_results", "dependency_results"):
+                        for item in brief.get(field, []):
+                            content = item.get("answer") or item.get("result")
+                            if content and item["status"] in ("done", "partial", "blocked", "dead_end"):
+                                supplied_results.append((item, content))
+                    worker_context = json.dumps(brief, ensure_ascii=False)
+                if research_worker:
+                    sources = stalled_research_sources(record["history"], terms)
+                    if sources is not None:
+                        live["opened_sources"] = sources
+                        step_instruction += ("\nSearch has stopped adding evidence. Finish now with the "
+                                             "supported findings, their URLs, and any remaining gaps. "
+                                             "Use work_kind=research for factual findings.")
+                        step_specs = [s for s in specs if s["function"]["name"] == "finish"] if specs else None
+                        self.store.event("research_wrap_up", task=key, sources=len(sources))
             # One head per agent: the model that has been doing this attempt
             # is asked first again, while it is alive.
             meta: dict = {}
-            action, family = self._structured_answer(key, system_instruction,
+            action, family = self._structured_answer(key, step_instruction,
                                                      worker_context + "\nOBSERVATIONS:\n" + history
                                                      + "\nLIVE_STATE:\n" + json.dumps(live, ensure_ascii=False), Action,
                                                      avoid_families=avoid_families,
                                                      max_failures=max_failures, tier_hint=tier_hint,
-                                                     prefer_model=record.get("model_key"), meta=meta)
-            if meta.get("model_key"):
-                record["model_key"] = meta["model_key"]
+                                                     prefer_model=record.get("model_key"), meta=meta,
+                                                     tools=step_specs, deadline=deadline if specs else None)
+            if sources is not None and action.kind != "final":
+                raise TaskTimeLimit("search stopped adding evidence")
+            if sources is not None and own["kind"] == "auto":
+                action = action.model_copy(update={"work_kind": "research"})
             with self.budget.lock:
+                if meta.get("model_key"):
+                    record["model_key"] = meta["model_key"]
+                for item, content in supplied_results:
+                    delivered = record.setdefault("delivered_results", {})
+                    digest = hashlib.sha256((item["status"] + content).encode()).hexdigest()
+                    if delivered.get(item["id"]) != digest:
+                        self.store.event("result_delivered", sender=item["id"], recipient=key,
+                                         status=item["status"], text=content)
+                        delivered[item["id"]] = digest
                 record["steps"] += 1
                 if action.working_summary is not None:
                     record["working_summary"] = action.working_summary
@@ -1071,6 +1348,14 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             self.store.event("tool_started", task=key, tool=action.tool, arguments=action.arguments)
             try:
                 self.budget.check()
+                if action.tool in ENGINE_WRITE_TOOLS and action.tool not in engine_tools:
+                    raise ValueError(f"{action.tool} is not available to an independent checker: "
+                                     "finish with your verdict (VERIFIED or PROBLEMS)")
+                if (action.tool == "board_post" and comment_only
+                        and ("entry_id" not in action.arguments or action.arguments.get("to_task")
+                             or action.arguments.get("resolved"))):
+                    raise ValueError("A checker may only comment on or add a source to an existing entry; "
+                                     "put objections in your PROBLEMS verdict")
                 if action.tool == "read_task_result" and self.config.engine == "swarm":
                     target = self.state.get("tasks", {}).get(action.arguments.get("task_id"))
                     if target is None:
@@ -1089,29 +1374,89 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                     offset = int(action.arguments.get("offset", 0))
                     if offset < 0:
                         raise ValueError("offset must be nonnegative")
-                    observation = json.dumps({"content": previous["observation"][offset:offset + 20000],
-                                              "total_chars": len(previous["observation"]), "offset": offset})
+                    observation = _reread(previous["observation"], observation_id, offset)
+                elif action.tool == "ask_peer" and participant and self.config.board:
+                    observation = json.dumps(self._ask_peer(participant, key, action.arguments))
+                elif action.tool == "propose_finish" and participant and self.config.board:
+                    observation = json.dumps({"entry_id": self._propose_finish(key, action.arguments)})
                 elif action.tool == "board_post" and self.config.board:
                     kind = str(action.arguments.get("kind", ""))
                     if kind not in BOARD_KINDS:
                         raise ValueError(f"board_post kind must be one of {BOARD_KINDS}")
-                    entry = self._post(kind, str(action.arguments.get("text", "")), key)
+                    source = None
+                    if "observation_id" in action.arguments or "excerpt" in action.arguments:
+                        source = board_attachment(observations(record), action.arguments.get("observation_id"),
+                                                  action.arguments.get("excerpt"), self.store.workspace)
+                    text = str(action.arguments.get("text", "")).strip()
+                    recipient = action.arguments.get("to_task")
+                    if recipient and ("entry_id" not in action.arguments or not participant):
+                        raise ValueError("An addressed reply needs an existing entry_id and a swarm participant")
+                    if "entry_id" in action.arguments:
+                        with self.budget.lock, self._board_lock:
+                            entry = int(action.arguments["entry_id"])
+                            target = next((e for e in self.state["board"] if e["id"] == entry), {})
+                            if not target or not text:
+                                raise ValueError("Comment requires an existing entry and text")
+                            resolved = action.arguments.get("resolved") is True
+                            if resolved and target["kind"] != "assumption":
+                                raise ValueError("Only an assumption can be resolved by an explanatory reply")
+                            comment = {"author": key, "text": text[:BOARD_TEXT_LIMIT]}
+                            if recipient:
+                                receiver = self._tasks().get(recipient)
+                                if not receiver or receiver["status"] not in ("needed", "claimed", "waiting") or recipient not in self._goal_tree():
+                                    raise ValueError("Recipient must be an active task of the current goal")
+                                comment["to_task"] = recipient
+                            if comment not in target.setdefault("comments", []):
+                                target["comments"].append(comment)
+                                if recipient:
+                                    inbox = receiver.setdefault("inbox", [])
+                                    inbox.append({**comment, "entry_id": entry, "number": len(inbox) + 1,
+                                                  "subject": target["text"][:300]})
+                            if resolved:
+                                target["status"] = "resolved"
+                            if source:
+                                saved = {**source, "record_key": key}
+                                if saved not in target.setdefault("sources", list(claims.sources(target))):
+                                    target["sources"].append(saved)
+                                target.setdefault("source", saved)
+                    elif own and kind == "fact" and source:
+                        entry = self._publish_claim(own, key, text, [source])
+                    else:
+                        entry = self._post(kind, text, key, source=source)
                     if entry is None:
                         raise ValueError("board_post requires nonempty text")
-                    observation = json.dumps({"posted": entry})
+                    observation = json.dumps({"posted": entry, **({"entry_id": entry} if source else {}),
+                                              **({"target_author": target["author"]} if "entry_id" in action.arguments else {})})
+                elif action.tool == "read_board_source" and self.config.board:
+                    entry_id = int(action.arguments["entry_id"])
+                    with self._board_lock:
+                        post = next((e for e in self.state["board"] if e["id"] == entry_id), {})
+                        if not post.get("source"):
+                            raise ValueError("No saved source attached to that board entry")
+                        index = int(action.arguments.get("source_index", 0))
+                        version = int(action.arguments.get("version", post.get("version", 1)))
+                        snapshot = post if version == post.get("version", 1) else next(
+                            (h for h in post.get("history", []) if h["version"] == version), {})
+                        attachments = claims.sources(snapshot)
+                        if not 0 <= index < len(attachments):
+                            raise ValueError("Unknown source_index (numbered from zero)")
+                        observation = json.dumps({**attachments[index], "entry_id": entry_id, "version": version,
+                                                  "author": attachments[index].get("record_key", post["author"])}, ensure_ascii=False)
                 else:
                     # Reading the web is reading: a checker told to verify sources
                     # was refused fetch_url and failed every research result.
                     if read_only and action.tool not in READ_ONLY_TOOLS:
                         raise ValueError("Reviewer only has read access")
-                    observation = tools.execute(action.tool, action.arguments, timeout=self.budget.remaining())
+                    observation = tools.execute(action.tool, action.arguments, timeout=min(
+                        self.budget.remaining(), deadline() if deadline is not None else float("inf")))
             except BudgetExceeded:
                 raise
             except Exception as exc:
                 observation = json.dumps({"error": f"{type(exc).__name__}: {exc}"})
             with self.budget.lock:
                 record["pending_tool"] = None
-                observation_id = f"obs-{record['steps']}"
+                observation_id = (f"obs-{key}-{record['steps']}" if record.get("repair_of")
+                                  else f"obs-{record['steps']}")
                 record["history"].append({"observation": observation, "observation_id": observation_id})
                 record.setdefault("evidence_index", []).append({"observation_id": observation_id,
                     "tool": action.tool, "arguments": {k: str(v)[:300] for k, v in action.arguments.items()
@@ -1123,11 +1468,15 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             # six tool results in a row that it has already seen (re-reading,
             # re-listing, the same refusal) end its turn, and the coordinator
             # — who sees the whole picture — decides what happens next.
-            seen = record.setdefault("seen_observations", [])
-            digest = hashlib.sha256(str(observation).encode()).hexdigest()[:16]
-            record["stale_steps"] = record.get("stale_steps", 0) + 1 if digest in seen else 0
-            seen.append(digest)
-            if record["stale_steps"] >= WORKER_STALE_STEPS:
+            digest = _observation_digest(observation)
+            with self.budget.lock:
+                seen = record.setdefault("seen_observations", [])
+                record["stale_steps"] = record.get("stale_steps", 0) + 1 if digest in seen else 0
+                seen.append(digest)
+            # A stalled research worker gets a turn to deliver its findings.
+            research_read = (research_worker and action.tool in ("web_search", "fetch_url", "read_observation")
+                             and any(e["tool"] in ("web_search", "fetch_url") for e in record["evidence_index"]))
+            if record["stale_steps"] >= WORKER_STALE_STEPS and not research_read:
                 answer = (f"STUCK: {WORKER_STALE_STEPS} steps in a row brought nothing new "
                           f"(last tool: {action.tool}). Files written: {self._artifacts_for(key)}")
                 with self.budget.lock:
@@ -1137,12 +1486,17 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 return answer
             signature = hashlib.sha256(json.dumps({"action": action.model_dump(), "observation": observation},
                                                   sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            signatures = record.setdefault("tool_signatures", [])
-            signatures.append(signature)
+            with self.budget.lock:
+                signatures = record.setdefault("tool_signatures", [])
+                signatures.append(signature)
             if (self.config.engine == "pipeline" and len(signatures) >= 3
                     and len(set(signatures[-3:])) == 1):
                 signatures.clear()
                 decision = self._monitor("repeated_tool_action", f"Agent {key} repeated {action.tool} with the same result")
                 if decision.action == "redirect":
                     record["history"].append({"observation": "Progress monitor: " + decision.guidance})
+        if self.config.engine == "swarm" and key.startswith(("t:", "v:")):
+            # One agent's step budget is its task's limit, not the run's: the
+            # run ended with no answer when a single agent used up 40 steps.
+            raise TaskTimeLimit(f"its {self.config.max_steps} steps are used up")
         raise BudgetExceeded(f"Agent {key} exhausted its {self.config.max_steps} action steps")
