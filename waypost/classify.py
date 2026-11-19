@@ -241,6 +241,21 @@ def routing_encoder(enable_l1: bool = True):
 def classify(
     req: ChatRequest, enable_l1: bool = False, head_path: str | None = None
 ) -> RequestProfile:
+    return _caller_hints(req, _classify(req, enable_l1, head_path))
+
+
+def _caller_hints(req: ChatRequest, profile: RequestProfile) -> RequestProfile:
+    """A caller that knows the kind of work (a swarm agent) says so; its
+    word beats a guess from a long JSON brief."""
+    if req.task_class:
+        profile.task_probs = {req.task_class: 1.0}
+    profile.role = req.work_role or ""
+    return profile
+
+
+def _classify(
+    req: ChatRequest, enable_l1: bool = False, head_path: str | None = None
+) -> RequestProfile:
     profile = classify_l0(req)
     encoder, version = routing_encoder(enable_l1)
     profile.embedding = encoder.encode([profile.routing_text])[0]

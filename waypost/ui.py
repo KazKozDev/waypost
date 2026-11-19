@@ -340,29 +340,69 @@ function copyCode(btn) {
 def theme_css() -> str:
     return """
 :root {
-  --bg: #f7f6f2;
-  --bg-subtle: #eeede8;
+  color-scheme: light;
+  --bg: #f5f5f4;
+  --bg-subtle: #ebebea;
   --card: #ffffff;
-  --border: #e4e2d8;
-  --border-light: #eceae1;
-  --text: #21201c;
-  --text-secondary: #636159;
-  --text-muted: #8e8b82;
-  --accent: #2d2c28;
-  --accent-fg: #fbfaf7;
-  --brand: #2b2d30;
-  --green: #2a7a4c;
-  --green-bg: #edf7f0;
-  --amber: #b45309;
-  --amber-bg: #fef3c7;
-  --red: #c53030;
-  --red-bg: #fee2e2;
-  --blue: #2563eb;
-  --blue-bg: #eff6ff;
+  --sidebar: #ececeb;
+  --border: #dcdcda;
+  --border-light: #e7e7e5;
+  --text: #1d1d1f;
+  --text-secondary: #5f5f63;
+  --text-muted: #8e8e93;
+  --accent: #0a66d8;
+  --accent-soft: rgba(10, 102, 216, 0.10);
+  --accent-fg: #ffffff;
+  --brand: #0a66d8;
+  --green: #1f8a4c;
+  --green-bg: rgba(31, 138, 76, 0.11);
+  --amber: #b25f00;
+  --amber-bg: rgba(178, 95, 0, 0.12);
+  --red: #c4302b;
+  --red-bg: rgba(196, 48, 43, 0.10);
+  --blue: #0a66d8;
+  --blue-bg: rgba(10, 102, 216, 0.10);
+  --violet: #7a4fd1;
+  --violet-bg: rgba(122, 79, 209, 0.12);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.08);
+  --overlay: rgba(245, 245, 244, 0.94);
   --radius-sm: 6px;
   --radius-md: 10px;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "SF Pro", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --sb-w: 212px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #1c1c1e;
+    --bg-subtle: #2a2a2d;
+    --card: #242426;
+    --sidebar: #19191b;
+    --border: #3a3a3d;
+    --border-light: #2f2f32;
+    --text: #f2f2f4;
+    --text-secondary: #a8a8ad;
+    --text-muted: #747479;
+    --accent: #3d8ef5;
+    --accent-soft: rgba(61, 142, 245, 0.16);
+    --accent-fg: #ffffff;
+    --brand: #6aa8ff;
+    --green: #3ccb6c;
+    --green-bg: rgba(60, 203, 108, 0.14);
+    --amber: #f0a33a;
+    --amber-bg: rgba(240, 163, 58, 0.15);
+    --red: #ff6159;
+    --red-bg: rgba(255, 97, 89, 0.14);
+    --blue: #6aa8ff;
+    --blue-bg: rgba(106, 168, 255, 0.14);
+    --violet: #b08cff;
+    --violet-bg: rgba(176, 140, 255, 0.16);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
+    --overlay: rgba(28, 28, 30, 0.94);
+  }
 }
 
 *, *::before, *::after {
@@ -395,91 +435,104 @@ h1, h2, h3, h4, h5, h6, .brand-title, .brand-name, .page-title, .section-title {
   font-family: var(--font-sans);
 }
 
-/* Nav Header */
-.top-header {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  padding: 8px 24px;
-  background: var(--card);
-  border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 100;
-}
-.macos-app .top-header,
-html.macos-app .top-header,
-body.macos-app .top-header {
-  padding-left: 20px;
-  -webkit-app-region: drag;
+/* Sidebar shell — the same on every page. Fixed on the left; the page
+   makes room for it through :has, so pages need no wrapper. */
+body:has(.app-sidebar) { padding-left: var(--sb-w); }
+.app-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--sb-w);
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  z-index: 200;
   user-select: none;
 }
-.macos-app .top-header .header-left {
-  width: 72px;
-}
-.top-header .header-left {
+.sb-top {
   display: flex;
   align-items: center;
-  grid-column: 1;
+  gap: 8px;
+  height: 48px;
+  padding: 0 16px;
+  flex-shrink: 0;
 }
-.top-header .brand-center,
-.top-header .brand-group,
-.top-header .brand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-  color: var(--text);
-  grid-column: 2;
-}
-.brand-title, .brand-name {
-  font-size: 15px;
+/* The macOS window has no title bar: the traffic lights sit over the
+   sidebar's top-left, and this strip drags the window. */
+.macos-app .sb-top { padding-left: 84px; -webkit-app-region: drag; height: 52px; }
+.macos-app .sb-top a { -webkit-app-region: no-drag; }
+.sb-brand {
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text);
+  text-decoration: none;
 }
-.brand-tag {
-  display: none;
-}
-.top-header .nav-links,
-.top-header .nav-tabs {
+.sb-nav { display: flex; flex-direction: column; gap: 1px; padding: 4px 8px 10px; }
+.sb-link {
   display: flex;
-  gap: 4px;
-  background: var(--bg-subtle);
-  padding: 3px;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
-  justify-self: end;
-  grid-column: 3;
-}
-.macos-app .top-header .brand-center,
-.macos-app .top-header .brand-group,
-.macos-app .top-header .brand,
-.macos-app .top-header .nav-links,
-.macos-app .top-header .nav-tabs,
-.macos-app .top-header a,
-.macos-app .top-header button,
-.macos-app .top-header input,
-.macos-app .top-header select {
-  -webkit-app-region: no-drag;
-}
-.nav-link {
-  padding: 6px 14px;
-  font-size: 13px;
-  font-weight: 500;
   color: var(--text-secondary);
   text-decoration: none;
-  border-radius: 4px;
-  transition: all 0.15s ease;
+  font-size: 13px;
+  font-weight: 500;
 }
-.nav-link:hover {
-  color: var(--text);
-}
-.nav-link.active {
-  background: var(--card);
-  color: var(--text);
+.sb-link svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.85; }
+.sb-link:hover { background: var(--bg-subtle); color: var(--text); }
+.sb-link.active { background: var(--accent-soft); color: var(--accent); }
+.sb-link.sub { padding: 3px 10px 3px 35px; font-size: 12px; }
+.sb-link.sub svg { display: none; }
+.sb-head {
+  padding: 10px 18px 6px;
+  font-size: 11px;
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
 }
+.sb-pool { flex: 1; overflow-y: auto; padding: 0 8px; }
+.sb-prov {
+  display: grid;
+  grid-template-columns: 8px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text);
+  text-decoration: none;
+}
+.sb-prov:hover { background: var(--bg-subtle); }
+.sb-prov .q { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sb-prov .bill { font-size: 10px; color: var(--violet); margin-left: 5px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.dot.ok { background: var(--green); }
+.dot.warn { background: var(--amber); }
+.dot.bad { background: var(--red); }
+.dot.off { background: transparent; border: 1px solid var(--text-muted); }
+.sb-foot {
+  border-top: 1px solid var(--border);
+  padding: 10px 18px 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+.sb-foot b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Narrow window: the sidebar becomes an icon rail. */
+@media (max-width: 900px) {
+  :root { --sb-w: 56px; }
+  .sb-brand, .sb-link span, .sb-head, .sb-prov .name, .sb-prov .q, .sb-foot { display: none; }
+  .sb-link, .sb-link.sub { justify-content: center; padding: 8px 0; }
+  .sb-link.sub svg { display: block; }
+  .sb-prov { grid-template-columns: 8px; justify-content: center; padding: 5px 0; }
+  .macos-app .sb-top { padding-left: 16px; height: 72px; align-items: flex-end; }
+}
+
+/* Legacy top header — no page renders it any more; kept harmless. */
+.top-header { display: none; }
 
 /* Common Layout */
 .page-container {
@@ -530,18 +583,18 @@ body.macos-app .top-header {
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--green);
-  box-shadow: 0 0 0 2px rgba(42, 122, 76, 0.18);
+  box-shadow: 0 0 0 2px var(--green-bg);
 }
 .live-dot, .status-dot.running, .status-dot.starting {
   animation: pulse-dot 2s infinite ease-in-out;
 }
 .status-dot.paused, .status-dot.interrupted {
   background: var(--amber);
-  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.18);
+  box-shadow: 0 0 0 2px var(--amber-bg);
 }
 .status-dot.warn {
   background: var(--amber);
-  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.18);
+  box-shadow: 0 0 0 2px var(--amber-bg);
 }
 .status-dot.idle {
   background: var(--border);
@@ -549,7 +602,7 @@ body.macos-app .top-header {
 }
 .status-dot.partial, .status-dot.failed, .status-dot.needs_attention, .status-dot.budget_exhausted {
   background: var(--red);
-  box-shadow: 0 0 0 2px rgba(197, 48, 48, 0.18);
+  box-shadow: 0 0 0 2px var(--red-bg);
 }
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -658,7 +711,7 @@ details[open] .accordion-arrow {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text-secondary);
-  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  box-shadow: var(--shadow-sm);
   white-space: nowrap;
   line-height: 17px;
 }
@@ -692,13 +745,13 @@ details[open] .accordion-arrow {
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.15s ease;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  box-shadow: var(--shadow-sm);
 }
 .btn:hover:not(:disabled) { background: var(--bg-subtle); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn.subtle { color: var(--text-secondary); }
 .btn.danger { color: var(--red); }
-.btn.danger:hover:not(:disabled) { background: var(--red-bg); border-color: rgba(197,48,48,0.25); }
+.btn.danger:hover:not(:disabled) { background: var(--red-bg); border-color: var(--red); }
 .field {
   width: 100%;
   padding: 5px 12px;
@@ -713,7 +766,7 @@ details[open] .accordion-arrow {
 }
 .field:focus {
   border-color: var(--text-muted);
-  box-shadow: 0 0 0 2px rgba(43,45,48,0.08);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 @media (max-width: 760px) {
   .page-toolbar { padding: 9px 12px; gap: 8px; }
@@ -722,20 +775,127 @@ details[open] .accordion-arrow {
 """
 
 
+_ICONS = {
+    "chat": '<path d="M4 5h16v11H9l-5 4z"/>',
+    "swarm": '<circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="7" r="2.2"/><circle cx="12" cy="17" r="2.2"/><path d="M8 8l3 7M16 8l-3 7M8.2 7h7.6"/>',
+    "dashboard": '<path d="M4 19V10M10 19V5M16 19v-6M22 19H2"/>',
+    "providers": '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/>',
+    "setup": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+}
+
+
+def _icon(name: str) -> str:
+    return (
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+        f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{_ICONS[name]}</svg>'
+    )
+
+
+# Sidebar status: one poll of /v1/pricing and /v1/stats feeds the pool list
+# and the day's spend on every page. Pages that want the same numbers listen
+# for the "waypost:status" event instead of polling again.
+SIDEBAR_JS = r"""
+(function () {
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const money = v => v == null ? '—' : (v === 0 ? '$0' : (v < 0.01 ? '<$0.01' : '$' + v.toFixed(2)));
+  function summarize(pricing, stats) {
+    const breakers = (stats && stats.breakers) || {};
+    const qd = (stats && stats.quota_detail) || {};
+    const byProv = {};
+    for (const m of (pricing && pricing.models) || []) {
+      const p = byProv[m.provider] || (byProv[m.provider] = {
+        name: m.provider, models: 0, usable: 0, selectable: 0, local: m.is_local,
+        billing: new Set(), rpdLeft: 0, rpdLimit: 0, blocked: 0});
+      p.models++;
+      if (m.usable) p.usable++;
+      if (m.selectable) { p.selectable++; p.billing.add(m.billing || (m.free ? 'free' : 'paid')); }
+      const q = qd[m.id];
+      if (q && m.selectable) {
+        const rpd = q.buckets && q.buckets.rpd;
+        if (rpd) { p.rpdLeft += rpd.remaining; p.rpdLimit += rpd.limit; }
+        if (q.is_blocked) p.blocked++;
+      }
+    }
+    const provs = Object.values(byProv).map(p => {
+      const br = breakers[p.name];
+      let state = 'ok', why = 'ready';
+      if (!p.selectable) { state = 'off'; why = p.usable ? 'blocked by free-only' : 'no key or offline'; }
+      else if (br === 'open') { state = 'bad'; why = 'circuit open'; }
+      else if (p.blocked && p.blocked >= p.selectable) { state = 'warn'; why = 'rate limited'; }
+      else if (p.rpdLimit && p.rpdLeft / p.rpdLimit < 0.1) { state = 'warn'; why = 'quota low'; }
+      const bills = [...p.billing].filter(b => b !== 'free' && b !== 'local');
+      return Object.assign(p, {state, why, bill: bills.join(' ')});
+    });
+    const rank = {ok: 0, warn: 1, bad: 2, off: 3};
+    provs.sort((a, b) => rank[a.state] - rank[b.state] || (a.local ? -1 : 0) - (b.local ? -1 : 0) || a.name.localeCompare(b.name));
+    return {provs, spend: (stats && stats.spend_today) || null, freeOnly: pricing && pricing.free_only,
+            allowed: (pricing && pricing.paid_providers) || []};
+  }
+  function render(sum) {
+    const pool = document.getElementById('sb-pool');
+    if (pool) {
+      pool.innerHTML = sum.provs.map(p => {
+        const q = p.local ? 'local' : (p.rpdLimit ? p.rpdLeft.toLocaleString() + ' left' : (p.state === 'off' ? '' : 'no daily cap'));
+        const title = p.name + ' — ' + p.why + (p.rpdLimit ? ' · ' + p.rpdLeft + '/' + p.rpdLimit + ' requests today' : '');
+        return '<a class="sb-prov" href="/providers" title="' + esc(title) + '"><span class="dot ' + p.state + '"></span>' +
+          '<span class="name">' + esc(p.name) + (p.bill ? '<span class="bill">' + esc(p.bill) + '</span>' : '') + '</span>' +
+          '<span class="q">' + esc(q) + '</span></a>';
+      }).join('');
+      const live = sum.provs.filter(p => p.state === 'ok' || p.state === 'warn').length;
+      const head = document.getElementById('sb-pool-count');
+      if (head) head.textContent = live + '/' + sum.provs.length;
+    }
+    const foot = document.getElementById('sb-foot');
+    if (foot) {
+      const sp = sum.spend;
+      const spent = sp ? money(sp.usd) + (sp.unpriced_requests ? '+' : '') : '—';
+      const policy = sum.freeOnly ? (sum.allowed.length ? 'free + ' + sum.allowed.join(', ') : 'free only') : 'paid allowed';
+      foot.innerHTML = 'Spent today <b>' + esc(spent) + '</b>' +
+        (sp && sp.paid_requests ? ' · ' + sp.paid_requests + ' paid' : '') + '<br>Policy <b>' + esc(policy) + '</b>';
+      foot.title = sp && sp.unpriced_requests ? sp.unpriced_requests + ' paid answers had no known price' : '';
+    }
+  }
+  async function poll() {
+    try {
+      const [pricing, stats] = await Promise.all([
+        fetch('/v1/pricing').then(r => r.json()),
+        fetch('/v1/stats', {headers: {Accept: 'application/json'}}).then(r => r.json()),
+      ]);
+      const sum = summarize(pricing, stats);
+      render(sum);
+      window.waypostStatus = {pricing, stats, sum};
+      window.dispatchEvent(new CustomEvent('waypost:status', {detail: window.waypostStatus}));
+    } catch (e) { /* server restarting — keep the last picture */ }
+  }
+  window.waypostRefresh = poll;
+  poll();
+  setInterval(poll, 20000);
+})();
+"""
+
+
 def nav_header(active: str = "chat") -> str:
-    return f"""<header class="top-header claude-header">
-  <div class="header-left"></div>
-  <a href="/chat" class="brand-center brand">
-    <span class="brand-title brand-name">Waypost</span>
-  </a>
-  <nav class="nav-links nav-tabs">
-    <a href="/chat" class="nav-link nav-tab {'active' if active == 'chat' else ''}">Chat</a>
-    <a href="/swarm" class="nav-link nav-tab {'active' if active == 'swarm' else ''}">Swarm</a>
-    <a href="/dashboard" class="nav-link nav-tab {'active' if active == 'dashboard' else ''}">Dashboard</a>
-    <a href="/providers" class="nav-link nav-tab {'active' if active == 'providers' else ''}">Providers</a>
-    <a href="/setup" class="nav-link nav-tab {'active' if active == 'setup' else ''}">Setup</a>
+    """The sidebar shell (the name stays: every page calls it)."""
+
+    def link(key: str, label: str, href: str) -> str:
+        cls = "sb-link active" if active == key else "sb-link"
+        return f'<a href="{href}" class="{cls}" title="{label}">{_icon(key)}<span>{label}</span></a>'
+
+    setup_cls = "sb-link sub active" if active == "setup" else "sb-link sub"
+    return f"""<aside class="app-sidebar">
+  <div class="sb-top"><a href="/chat" class="sb-brand">Waypost</a></div>
+  <nav class="sb-nav">
+    {link("chat", "Chat", "/chat")}
+    {link("swarm", "Swarm", "/swarm")}
+    {link("dashboard", "Dashboard", "/dashboard")}
+    {link("providers", "Providers", "/providers")}
+    <a href="/setup" class="{setup_cls}" title="Setup">{_icon("setup")}<span>Setup</span></a>
   </nav>
-</header>"""
+  <div class="sb-head"><span>Pool</span><span id="sb-pool-count"></span></div>
+  <div class="sb-pool" id="sb-pool"></div>
+  <div class="sb-foot" id="sb-foot"></div>
+</aside>
+<script>{SIDEBAR_JS}</script>"""
 
 
 def render_swarm_html() -> str:
@@ -861,6 +1021,11 @@ function addBubble(role,text,type='agent'){
 }
 // Events are stamped in UTC; show them on the viewer's own clock.
 const clock=t=>{const d=new Date(t||'');return isNaN(d)?'':d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})};
+function needsText(n){
+  // What the agent's role asked the router for (swarm/roles.py).
+  if(!n||!n.tier_hint)return '';
+  return ' · needs '+(n.task_class?n.task_class+', ':'')+'tier '+n.tier_hint+(n.thinking_mode?', thinking':'');
+}
 function addLog(time,label,detail){
   $('empty').style.display='none';const row=document.createElement('div');row.className='feed-log';
   row.innerHTML='<span class="log-time">'+escapeHtml(clock(time))+'</span><span class="log-label">'+escapeHtml(label)+'</span><span class="log-detail">'+escapeHtml(detail)+'</span>';
@@ -997,7 +1162,7 @@ function eventView(e){
   if(kind==='llm_error')return addLog(e.time,'Error · '+agentOf(e),(e.status?e.status+' · ':'')+(e.error||'')+secs(e)+ladder(e));
   if(kind==='invalid_output')return addLog(e.time,'Fixing the response · '+agentKey(task),e.error||'Invalid format');
   if(kind==='task_posted')return addLog(e.time,'Board · needed '+e.task,(e.goal||'')+(e.depends_on?.length?' · after: '+e.depends_on.join(', '):''));
-  if(kind==='task_claimed')return addLog(e.time,'Claimed · '+e.task,(e.work_kind||'')+(e.attempt>1?' · attempt '+e.attempt:''));
+  if(kind==='task_claimed')return addLog(e.time,'Claimed · '+e.task,(e.work_kind||'')+(e.attempt>1?' · attempt '+e.attempt:'')+needsText(e.needs));
   if(kind==='mark_done')return addLog(e.time,'Done · '+e.task,(e.verified?'✓ verified'+(e.work_kind==='build'?' by running':''):'')+(e.files?.length?' · '+e.files.join(', '):''));
   if(kind==='task_split')return addLog(e.time,'Split · '+e.task,'subtasks: '+(e.children||[]).join(', '));
   if(kind==='task_dead_end')return addLog(e.time,'Dead end · '+e.task,e.reason||'');
@@ -1026,6 +1191,7 @@ function eventView(e){
   if(kind==='council_vote')return addLog(e.time,'Council · vote '+e.round,'support: '+(e.support||[]).map(n=>'№'+(n+1)).join(', ')+(e.persuaded?.length?' · persuaded by: '+e.persuaded.join('; '):''));
   if(kind==='request_done')return addLog(e.time,(e.status==='failed'?'Stuck · ':'Done · ')+e.request,(e.by||'')+(e.files?.length?' · files: '+e.files.join(', '):''));
   if(kind==='worker_stuck')return addLog(e.time,'Stuck · '+(e.task||''),'6 steps with nothing new — handing back to the lead');
+  if(kind==='build_wrap_up')return addLog(e.time,'Deliver · '+(e.task||''),'its run passed and nothing changed since — finish now');
   if(kind==='deliberation')return e.positions?addBubble('Debate · round 1',e.positions.map((p,i)=>'№'+(i+1)+' ['+(p.family||'model')+'] '+p.stance+' — '+p.argument).join('\n'),'monitor'):addLog(e.time,'Debate · round '+e.round,'support: '+(e.support||[]).map(n=>'№'+(n+1)).join(', ')+(e.persuaded?.length?' · persuaded by: '+e.persuaded.join('; '):''));
   if(kind==='ruling')return addBubble('Debate ruling · '+(e.why==='consensus'?'consensus':'by argument'),(e.question?e.question+'\n→ ':'')+e.stance+'\nArgument: '+e.argument+(e.why&&e.why!=='consensus'?'\nWhy: '+e.why:''),'result');
   if(kind==='coordinator_finish')return addLog(e.time,'Lead','work delivered and passed verification');
@@ -1796,35 +1962,6 @@ html, body {
   background: var(--bg);
   position: relative;
 }
-.model-select {
-  background: transparent;
-  border: none;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text);
-  outline: none;
-  cursor: pointer;
-  font-family: var(--font-sans);
-}
-.chat-options {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-.chat-options label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  user-select: none;
-  font-weight: 500;
-}
-.chat-options input[type="checkbox"] {
-  accent-color: var(--brand);
-  cursor: pointer;
-}
 /* Message stream */
 .chat-messages {
   flex: 1;
@@ -1840,92 +1977,30 @@ html, body {
   gap: 24px;
 }
 
-/* Welcome Hero - Double Substrate Badge */
-.welcome-hero {
-  text-align: center;
-  padding: 0 20px 110px;
-  margin: auto 0;
-}
-.welcome-badge-wrap {
-  margin: 28px 0 44px;
-  display: inline-block;
-}
-.welcome-badge-outer {
-  display: inline-flex;
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.welcome-badge-outer:hover {
-  transform: translateY(-2px) scale(1.03);
-}
-.welcome-badge-inner {
-  display: flex;
-}
-.welcome-badge-inner img {
-  width: 120px;
-  height: 120px;
-  object-fit: contain;
-  filter: drop-shadow(0 8px 18px rgba(0,0,0,0.12));
-}
-.welcome-title {
-  font-family: var(--font-sans);
-  font-size: 26px;
-  font-weight: 700;
-  color: var(--text);
-  margin: 0 0 10px;
-  letter-spacing: -0.02em;
-}
-.welcome-sub {
-  color: var(--text-secondary);
-  font-size: 13.5px;
-  max-width: 560px;
-  margin: 0 auto 34px;
-  line-height: 1.5;
-}
-.prompt-chips {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 14px;
-  max-width: 740px;
-  margin: 0 auto;
-}
-@media (max-width: 680px) {
-  .prompt-chips {
-    grid-template-columns: 1fr;
-  }
-}
-.prompt-chip {
+/* Empty state: the router's state, not a hero */
+.overview { padding: 28px 0 40px; margin: auto 0; }
+.overview h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.overview .lead { color: var(--text-secondary); font-size: 12.5px; margin-bottom: 18px; }
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.ov-card {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 16px 18px;
-  font-size: 13px;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.02);
+  padding: 12px 14px;
+  min-height: 92px;
 }
-.prompt-chip:hover {
-  border-color: var(--brand);
-  background: var(--card);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.05);
-}
-.prompt-chip-icon {
-  color: var(--brand);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.prompt-chip-text {
-  flex: 1;
-  line-height: 1.4;
-  font-weight: 500;
-}
+.ov-label { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; }
+.ov-value { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.ov-sub { font-size: 11.5px; color: var(--text-secondary); margin-top: 3px; line-height: 1.45; }
+.ov-bars { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.ov-bar { display: grid; grid-template-columns: 70px 1fr 54px; align-items: center; gap: 8px; font-size: 11.5px; }
+.ov-bar .track { display: block; height: 5px; background: var(--bg-subtle); border-radius: 3px; overflow: hidden; }
+.ov-bar .fill { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+.ov-bar .fill.warn { background: var(--amber); }
+.ov-bar .fill.bad { background: var(--red); }
+.ov-bar .n { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ov-wide { grid-column: span 2; }
+@media (max-width: 640px) { .ov-wide { grid-column: auto; } }
 
 /* Message items */
 .message-row {
@@ -1972,27 +2047,77 @@ html, body {
   flex: 1;
   color: var(--text);
 }
-.router-pill {
-  display: inline-flex;
+/* Route strip: how this answer was routed */
+.route {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 4px 10px;
-  font-size: 11px;
-  color: var(--text-secondary);
+  gap: 4px 10px;
   margin-top: 10px;
-  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
-.router-dot {
+.route .who { color: var(--text); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.route .who .prov { color: var(--text-muted); font-weight: 400; }
+.route .sep { color: var(--border); }
+.tag {
   display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-secondary);
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
 }
-.router-pill b { color: var(--text); }
+.tag.free { background: var(--green-bg); color: var(--green); }
+.tag.local { background: var(--blue-bg); color: var(--blue); }
+.tag.coupon { background: var(--violet-bg); color: var(--violet); }
+.tag.subscription { background: var(--violet-bg); color: var(--violet); }
+.tag.paid { background: var(--amber-bg); color: var(--amber); }
+.tag.warn { background: var(--amber-bg); color: var(--amber); }
+.tag.muted { background: var(--bg-subtle); color: var(--text-secondary); }
+.route-toggle {
+  background: none;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 11.5px;
+  padding: 0;
+}
+.route-toggle:hover { text-decoration: underline; }
+.ladder {
+  margin-top: 8px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: 11.5px;
+  overflow: hidden;
+}
+.ladder-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto 52px;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border-light);
+  align-items: center;
+}
+.ladder-row:first-child { border-top: none; }
+.ladder-row .k { font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ladder-row .why { color: var(--text-secondary); }
+.ladder-row .ms { text-align: right; color: var(--text-muted); }
+.ladder-row .mark.ok { color: var(--green); }
+.ladder-row .mark.no { color: var(--red); }
+.search-row { grid-template-columns: 18px minmax(0, 1fr) auto 52px; }
+.search-row .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-row .tool { color: var(--text-muted); font-family: var(--font-mono); font-size: 10.5px; margin-right: 6px; }
+.search-src { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; }
+.search-src a { color: var(--accent); text-decoration: none; }
+.search-src a:hover { text-decoration: underline; }
+.search-live { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); margin-bottom: 6px; }
+.search-live .row { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.search-live .row .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-live .row .n { color: var(--text-muted); white-space: nowrap; }
+.search-live .row.fail { color: var(--red); }
 
 /* Markdown */
 __MARKDOWN_CSS__
@@ -2052,7 +2177,7 @@ __MARKDOWN_CSS__
   padding: 4px 10px;
   font-size: 12px;
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  box-shadow: var(--shadow-sm);
   max-width: 260px;
 }
 .att-ext-tag {
@@ -2131,7 +2256,7 @@ __MARKDOWN_CSS__
   left: 8px;
   right: 8px;
   bottom: 8px;
-  background: rgba(247, 246, 242, 0.96);
+  background: var(--overlay);
   backdrop-filter: blur(4px);
   border: 2px dashed var(--border);
   border-radius: var(--radius-md);
@@ -2177,21 +2302,19 @@ __MARKDOWN_CSS__
   margin: 0 auto;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 8px 12px 8px 10px;
-  box-shadow: 0 2px 6px rgba(0,0,0,0.04);
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  transition: all 0.15s ease;
+  border-radius: 12px;
+  padding: 10px 10px 8px 14px;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
   position: relative;
 }
 .input-container:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 #chat-input {
-  flex: 1;
+  width: 100%;
+  display: block;
   background: transparent;
   border: none;
   outline: none;
@@ -2199,14 +2322,69 @@ __MARKDOWN_CSS__
   font-family: var(--font-sans);
   color: var(--text);
   resize: none;
-  max-height: 180px;
-  min-height: 26px;
+  max-height: 200px;
+  min-height: 24px;
   line-height: 1.5;
-  padding: 4px 0;
+  padding: 2px 0 6px;
 }
+#chat-input::placeholder { color: var(--text-muted); }
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-bar .grow { flex: 1; }
+.chip-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--bg-subtle);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 3px 24px 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  max-width: 220px;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238e8e93' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  outline: none;
+}
+.chip-select:hover { border-color: var(--border); }
+.chip-select:focus-visible { border-color: var(--accent); }
+#mode-select { color: var(--accent); background-color: var(--accent-soft); }
+.chip-toggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: var(--bg-subtle); border: 1px solid transparent; border-radius: 999px;
+  padding: 3px 10px; font-size: 12px; font-weight: 500; color: var(--text-secondary);
+  cursor: pointer; font-family: inherit; white-space: nowrap;
+}
+.chip-toggle svg { width: 13px; height: 13px; }
+.chip-toggle:hover:not(:disabled) { border-color: var(--border); }
+.chip-toggle:focus-visible { outline: none; border-color: var(--accent); }
+.chip-toggle[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.chip-toggle:disabled { opacity: .45; cursor: default; }
+.mode-note { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.icon-btn:hover { background: var(--bg-subtle); color: var(--text); }
+.icon-btn svg { width: 16px; height: 16px; }
 .btn-send {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--accent-fg);
@@ -2217,26 +2395,10 @@ __MARKDOWN_CSS__
   cursor: pointer;
   font-size: 14px;
   font-weight: 700;
-  transition: all 0.15s ease;
   flex-shrink: 0;
-  margin-bottom: 1px;
 }
-.btn-send:hover {
-  opacity: 0.9;
-  transform: scale(1.04);
-}
-.btn-send:disabled {
-  background: var(--border);
-  color: var(--text-muted);
-  cursor: not-allowed;
-  transform: none;
-}
-.input-hint {
-  text-align: center;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 8px;
-}
+.btn-send:hover { filter: brightness(1.08); }
+@media (max-width: 700px) { .mode-note { display: none; } }
 .cursor-blink {
   display: inline-block;
   width: 6px;
@@ -2253,85 +2415,74 @@ __MARKDOWN_CSS__
 </style></head><body>
 <div class="chat-app" id="chat-app">
   __NAV_HEADER__
-  <div class="page-toolbar">
-    <div class="tool-pill">
-      <span class="model-indicator"></span>
-      <select id="model-select" class="model-select">
-        <optgroup label="Virtual Smart Routing" id="group-virtual">
-          <option value="auto">auto (Smart Router)</option>
-          <option value="Tier S">Tier S · Fast</option>
-          <option value="Tier M">Tier M · General</option>
-          <option value="Tier L">Tier L · Reasoning</option>
-        </optgroup>
-        <optgroup label="Local Models" id="group-local"></optgroup>
-        <optgroup label="Cloud Models" id="group-cloud"></optgroup>
-      </select>
-    </div>
-    <div class="chat-options">
-      <label><input type="checkbox" id="opt-stream" checked> Streaming</label>
-      <label><input type="checkbox" id="opt-thinking"> Thinking</label>
-      <label title="Strict Privacy: Keep all prompts local and disable cloud routing"><input type="checkbox" id="opt-privacy"> Strict Privacy</label>
-      <button class="btn" id="btn-clear" title="Clear chat (Cmd+K)">Clear</button>
-    </div>
-  </div>
 
   <div class="chat-messages" id="messages-container">
     <div class="messages-inner" id="messages-list">
-      <div class="welcome-hero" id="welcome-hero">
-        <div class="welcome-badge-wrap">
-          <div class="welcome-badge-outer">
-            <div class="welcome-badge-inner">
-              <img src="__GLYPH_URI__" width="120" height="120" alt="Waypost Logo">
-            </div>
+      <section class="overview" id="welcome-hero">
+        <h2>Router status</h2>
+        <p class="lead" id="ov-lead">Reading the pool…</p>
+        <div class="ov-grid">
+          <div class="ov-card">
+            <div class="ov-label">Providers ready</div>
+            <div class="ov-value" id="ov-providers">—</div>
+            <div class="ov-sub" id="ov-providers-sub"></div>
+          </div>
+          <div class="ov-card">
+            <div class="ov-label">Spent today</div>
+            <div class="ov-value" id="ov-spend">—</div>
+            <div class="ov-sub" id="ov-spend-sub"></div>
+          </div>
+          <div class="ov-card">
+            <div class="ov-label">Local model</div>
+            <div class="ov-value" id="ov-local" style="font-size:15px">—</div>
+            <div class="ov-sub" id="ov-local-sub"></div>
+          </div>
+          <div class="ov-card ov-wide">
+            <div class="ov-label">Daily quota left</div>
+            <div class="ov-bars" id="ov-quota"><div class="ov-sub">—</div></div>
           </div>
         </div>
-        <h2 class="welcome-title">How can I help you today?</h2>
-        <p class="welcome-sub">Waypost routes prompts across local and cloud models, choosing the fastest free engine with automatic escalation.</p>
-        <div class="prompt-chips">
-          <div class="prompt-chip" onclick="usePrompt(this.querySelector('.prompt-chip-text').innerText)">
-            <span class="prompt-chip-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-            </span>
-            <span class="prompt-chip-text">Compare Rust vs Go for high-throughput networking services</span>
-          </div>
-          <div class="prompt-chip" onclick="usePrompt(this.querySelector('.prompt-chip-text').innerText)">
-            <span class="prompt-chip-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
-            </span>
-            <span class="prompt-chip-text">Write a Python decorator to rate-limit async functions with token buckets</span>
-          </div>
-          <div class="prompt-chip" onclick="usePrompt(this.querySelector('.prompt-chip-text').innerText)">
-            <span class="prompt-chip-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-            </span>
-            <span class="prompt-chip-text">Explain transformer self-attention and KV cache mechanisms simply</span>
-          </div>
-          <div class="prompt-chip" onclick="usePrompt(this.querySelector('.prompt-chip-text').innerText)">
-            <span class="prompt-chip-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-            </span>
-            <span class="prompt-chip-text">How do circuit breakers prevent cascading failures in microservices?</span>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
   </div>
 
   <div class="chat-bottom" id="chat-bottom">
     <div class="attachments-tray" id="attachments-tray" style="display:none"></div>
     <div class="input-container">
-      <label for="file-input" class="btn-attach" id="btn-attach" title="Attach files">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.49-8.49a4 4 0 0 1 5.66 5.66l-8.49 8.49a2 2 0 0 1-2.83-2.83l7.78-7.78"/></svg>
-      </label>
-      <input type="file" id="file-input" multiple style="position:absolute;left:-9999px;opacity:0;width:1px;height:1px;">
-      <textarea id="chat-input" placeholder="Message Waypost or drop files..." rows="1"></textarea>
-      <button class="btn-send" id="btn-send" title="Send message (Enter)">↑</button>
+      <textarea id="chat-input" placeholder="Message Waypost — drop files to attach" rows="1"></textarea>
+      <div class="composer-bar">
+        <label for="file-input" class="icon-btn" id="btn-attach" title="Attach files">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.49-8.49a4 4 0 0 1 5.66 5.66l-8.49 8.49a2 2 0 0 1-2.83-2.83l7.78-7.78"/></svg>
+        </label>
+        <input type="file" id="file-input" multiple style="position:absolute;left:-9999px;opacity:0;width:1px;height:1px;">
+        <select id="mode-select" class="chip-select" title="How the router should choose">
+          <option value="auto">Auto</option>
+          <option value="fast">Fast</option>
+          <option value="smart">Smart</option>
+          <option value="local">Local only</option>
+          <option value="private">Private</option>
+        </select>
+        <button type="button" class="chip-toggle" id="search-toggle" aria-pressed="false" disabled title="Checking web search…">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>Search</span>
+        </button>
+        <select id="model-select" class="chip-select" title="Pin one model instead of routing">
+          <option value="auto">Any model</option>
+          <optgroup label="Local" id="group-local"></optgroup>
+          <optgroup label="Cloud" id="group-cloud"></optgroup>
+        </select>
+        <span class="mode-note" id="mode-note"></span>
+        <span class="grow"></span>
+        <button class="icon-btn" id="btn-clear" title="New chat (⌘K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+        </button>
+        <button class="btn-send" id="btn-send" title="Send (Enter)">↑</button>
+      </div>
     </div>
-    <div class="input-hint">Waypost Smart Router · Enter to send · Shift+Enter for new line · Drag & drop or click Attach</div>
   </div>
   <div id="drag-drop-overlay" class="drag-drop-overlay" style="display:none">
     <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-secondary)"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
-    <span>Drop files here to attach to conversation</span>
+    <span>Drop files to attach</span>
   </div>
 </div>
 
@@ -2356,9 +2507,83 @@ const btnClear = document.getElementById('btn-clear');
 const modelSelect = document.getElementById('model-select');
 const groupLocal = document.getElementById('group-local');
 const groupCloud = document.getElementById('group-cloud');
-const optStream = document.getElementById('opt-stream');
-const optThinking = document.getElementById('opt-thinking');
-const optPrivacy = document.getElementById('opt-privacy');
+const modeSelect = document.getElementById('mode-select');
+const modeNote = document.getElementById('mode-note');
+
+// Each mode is a real request field, so the label never promises what the
+// router does not do. Smart also lifts reasoning models off their minimal
+// effort (thinking_mode).
+const MODES = {
+  auto:    {note: 'router picks by task', fields: {}},
+  fast:    {note: 'small, quick models', fields: {tier_hint: 'S'}},
+  smart:   {note: 'large models, thinking on', fields: {tier_hint: 'L', thinking_mode: true}},
+  local:   {note: 'never leaves this Mac', fields: {profile: 'privacy_only'}},
+  private: {note: 'no providers that train on data', fields: {privacy: 'strict'}},
+};
+const MODE_KEY = 'waypost.chat.mode';
+try { const m = localStorage.getItem(MODE_KEY); if (m && MODES[m]) modeSelect.value = m; } catch (e) {}
+function syncMode() {
+  modeNote.textContent = MODES[modeSelect.value].note;
+  try { localStorage.setItem(MODE_KEY, modeSelect.value); } catch (e) {}
+}
+modeSelect.addEventListener('change', () => { syncMode(); syncSearch(); });
+syncMode();
+
+// Web search (MCP, server side). The toggle says why it cannot be used
+// rather than hiding: a mode that keeps the question here, a server that
+// is not configured, or one that failed to start.
+const searchToggle = document.getElementById('search-toggle');
+const SEARCH_KEY = 'waypost.chat.search';
+let searchWanted = false;
+let searchStatus = null;
+try { searchWanted = localStorage.getItem(SEARCH_KEY) === '1'; } catch (e) {}
+function searchBlockedReason() {
+  const mode = modeSelect.value;
+  if (mode === 'local') return 'Search is off in Local only mode: the query would leave this Mac';
+  if (mode === 'private') return 'Search is off in Private mode: the query would go to a search engine';
+  if (!searchStatus) return 'Checking web search…';
+  if (searchStatus.available) return '';
+  if (searchStatus.state === 'starting' || searchStatus.state === 'restarting') return 'Search server is starting…';
+  return 'Search unavailable: ' + (searchStatus.detail || searchStatus.state);
+}
+function searchActive() { return searchWanted && !searchBlockedReason(); }
+function syncSearch() {
+  const why = searchBlockedReason();
+  searchToggle.disabled = !!why;
+  searchToggle.setAttribute('aria-pressed', searchActive() ? 'true' : 'false');
+  const n = (searchStatus && searchStatus.max_calls) || 3;
+  searchToggle.title = why || (searchActive()
+    ? 'Web search on: the model may search up to ' + n + ' times per answer'
+    : 'Web search off — click to let the model search the web');
+}
+searchToggle.addEventListener('click', () => {
+  if (searchToggle.disabled) return;
+  searchWanted = !searchWanted;
+  try { localStorage.setItem(SEARCH_KEY, searchWanted ? '1' : '0'); } catch (e) {}
+  syncSearch();
+});
+async function refreshSearchStatus() {
+  try {
+    const r = await fetch('/v1/search/status');
+    searchStatus = r.ok ? await r.json() : {state: 'off', available: false, detail: 'status ' + r.status};
+  } catch (e) { searchStatus = {state: 'off', available: false, detail: 'router unreachable'}; }
+  syncSearch();
+  // A server still starting gets looked at again soon.
+  const soon = searchStatus && !searchStatus.available && /start/.test(searchStatus.state || '');
+  setTimeout(refreshSearchStatus, soon ? 2000 : 30000);
+}
+syncSearch();
+refreshSearchStatus();
+function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } }
+function searchLiveHtml(steps) {
+  return '<div class="search-live">' + steps.map(st => {
+    const q = escapeHtml(st.query || '');
+    const verb = st.tool === 'web_read' ? 'Reading' : (st.tool === 'web_search_recent' ? 'Searching recent' : 'Searching');
+    if (st.state === 'running') return '<div class="row"><span>' + verb + ':</span><span class="q">' + q + '</span><span class="n">…</span></div>';
+    if (!st.ok) return '<div class="row fail"><span>✕</span><span class="q">' + q + '</span><span class="n">' + escapeHtml(st.error || 'failed') + '</span></div>';
+    return '<div class="row"><span>✓</span><span class="q">' + q + '</span><span class="n">' + (st.tool === 'web_read' ? 'read' : st.count + ' results') + ' · ' + secs(st.ms) + '</span></div>';
+  }).join('') + '</div>';
+}
 const welcomeHero = document.getElementById('welcome-hero');
 const attachmentsTray = document.getElementById('attachments-tray');
 const fileInput = document.getElementById('file-input');
@@ -2425,7 +2650,7 @@ function restoreSession() {
       msg.contentEl.innerHTML = item.text
         ? renderMarkdown(item.text)
         : '<span style="color:var(--text-muted)">(Empty response from model)</span>';
-      if (item.router) msg.metaEl.innerHTML = routerPillHtml(item.router);
+      if (item.router) msg.metaEl.innerHTML = routeHtml(item.router, item.usage);
     }
   }
   messagesContainer.scrollTop = messagesContainer.scrollHeight;
@@ -2454,21 +2679,64 @@ function updateModelIndicator() {
 
 modelSelect.addEventListener('change', updateModelIndicator);
 
-// Populate specific models from /v1/pricing
+// Pinnable models: only those the policy lets through.
 fetch('/v1/pricing').then(r => r.json()).then(res => {
   if (res && res.models) {
-    res.models.forEach(m => {
+    res.models.filter(m => m.selectable).forEach(m => {
       const opt = document.createElement('option');
       opt.value = m.id;
-      opt.textContent = m.id + (m.free ? ' · free' : '');
-      if (m.is_local) {
-        groupLocal.appendChild(opt);
-      } else {
-        groupCloud.appendChild(opt);
-      }
+      const bill = m.billing && m.billing !== 'free' && m.billing !== 'local' ? ' · ' + m.billing : '';
+      opt.textContent = m.id + bill;
+      (m.is_local ? groupLocal : groupCloud).appendChild(opt);
     });
     updateModelIndicator();
   }
+}).catch(() => {});
+
+// ---- empty state: the router's state ---------------------------------
+// The overview leaves the DOM once a chat starts; query it as a detached
+// node so data that arrives meanwhile is still drawn when it comes back.
+const ov = id => welcomeHero ? welcomeHero.querySelector('#' + id) : null;
+const usd = v => v === 0 ? '$0' : (v < 0.01 ? '$' + v.toPrecision(2) : '$' + v.toFixed(2));
+function renderOverview(st) {
+  if (!ov('ov-providers') || !st) return;
+  const sum = st.sum, provs = sum.provs;
+  const ready = provs.filter(p => p.state === 'ok' || p.state === 'warn');
+  ov('ov-providers').textContent = ready.length + ' / ' + provs.length;
+  const down = provs.filter(p => p.state === 'bad' || p.state === 'off').map(p => p.name + ' (' + p.why + ')');
+  ov('ov-providers-sub').textContent = down.length ? 'Out: ' + down.join(', ') : 'Every configured provider answers.';
+  const sp = sum.spend;
+  ov('ov-spend').textContent = sp ? usd(sp.usd) : '—';
+  const parts = [];
+  if (sp && sp.paid_requests) parts.push(sp.paid_requests + (sp.paid_requests === 1 ? ' paid answer' : ' paid answers'));
+  if (sp && Object.keys(sp.by_provider).length) parts.push(Object.entries(sp.by_provider).map(([k, v]) => k + ' ' + usd(v)).join(', '));
+  if (sp && sp.unpriced_requests) parts.push(sp.unpriced_requests + ' without a known price');
+  parts.push(sum.freeOnly ? (sum.allowed.length ? 'Paid allowed: ' + sum.allowed.join(', ') : 'Free models only') : 'Paid models allowed');
+  ov('ov-spend-sub').textContent = parts.join(' · ');
+  const quota = provs.filter(p => p.rpdLimit && p.state !== 'off')
+    .sort((a, b) => a.rpdLeft / a.rpdLimit - b.rpdLeft / b.rpdLimit).slice(0, 5);
+  ov('ov-quota').innerHTML = quota.length ? quota.map(p => {
+    const pct = Math.round(100 * p.rpdLeft / p.rpdLimit);
+    const cls = pct < 10 ? 'bad' : (pct < 30 ? 'warn' : '');
+    return '<div class="ov-bar"><span>' + escapeHtml(p.name) + '</span><span class="track"><span class="fill ' + cls +
+      '" style="width:' + pct + '%"></span></span><span class="n">' + p.rpdLeft.toLocaleString() + '</span></div>';
+  }).join('') : '<div class="ov-sub">No provider in the pool has a daily cap.</div>';
+  const lead = ov('ov-lead');
+  if (lead) lead.textContent = ready.length
+    ? 'Each answer below shows which model took it, why the ones before it refused, and what it cost.'
+    : 'No provider is ready — answers will come from the local model if it is up.';
+}
+window.addEventListener('waypost:status', e => renderOverview(e.detail));
+if (window.waypostStatus) renderOverview(window.waypostStatus);
+fetch('/v1/local').then(r => r.json()).then(loc => {
+  const el = ov('ov-local');
+  if (!el) return;
+  const online = (loc.backends || []).filter(b => b.status === 'online');
+  const models = loc.models || [];
+  el.textContent = models.length ? models[0].id : 'offline';
+  ov('ov-local-sub').textContent = online.length
+    ? online.map(b => b.name).join(', ') + ' · the last rung of every ladder'
+    : 'No local engine is running — a cloud refusal ends in an error.';
 }).catch(() => {});
 
 // Auto-expand textarea
@@ -2637,6 +2905,7 @@ function clearChat() {
   renderAttachmentsTray();
   messagesList.innerHTML = '';
   if (welcomeHero) messagesList.appendChild(welcomeHero);
+  if (window.waypostStatus) renderOverview(window.waypostStatus);
   chatInput.focus();
 }
 
@@ -2669,19 +2938,89 @@ function extractText(obj) {
   return '';
 }
 
-function routerPillHtml(meta) {
-  const prov = meta.provider || '—';
-  const mName = meta.model || '—';
-  const tier = meta.complexity_tier || '—';
-  const lat = meta.latency_ms ? meta.latency_ms + 'ms' : '';
-  const cached = meta.cache === 'hit' ? 'cached' : 'fresh';
-  return `
-        <div class="router-pill">
-          <span class="router-dot"></span>
-          <span><b>Router:</b> ${escapeHtml(prov)} · ${escapeHtml(mName)} · Tier ${escapeHtml(tier)} ${lat ? '· ' + lat : ''} · ${cached}</span>
-        </div>
-      `;
+// ---- route strip -------------------------------------------------------
+const secs = ms => ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms';
+function costText(meta) {
+  const b = meta.billing || '';
+  if (b === 'free' || b === 'local') return '';
+  if (meta.cost_usd == null) return 'price unknown';
+  const v = meta.cost_usd;
+  return v === 0 ? '$0' : (v < 0.0001 ? '<$0.0001' : '$' + v.toFixed(4));
 }
+function routeHtml(meta, usage, failed) {
+  if (!meta) return '';
+  const bits = [];
+  // A cached answer cost nothing now; the stored meta describes the call
+  // that first produced it, so its cost, timing and ladder are not shown.
+  if (meta.cache && meta.cache !== 'miss') {
+    if (meta.model) bits.push('<span class="who">' + escapeHtml(meta.model) + ' <span class="prov">' + escapeHtml(meta.provider || '') + '</span></span>');
+    bits.push('<span class="tag muted">from cache (' + escapeHtml(meta.cache) + ') · $0</span>');
+    if (meta.approximate) bits.push('<span class="tag warn">approximate</span>');
+    return '<div class="route">' + bits.join('<span class="sep">·</span>') + '</div>';
+  }
+  if (meta.model) {
+    bits.push('<span class="who">' + escapeHtml(meta.model) + ' <span class="prov">' + escapeHtml(meta.provider || '') + '</span></span>');
+  } else if (failed) {
+    bits.push('<span class="who" style="color:var(--red)">No model answered</span>');
+  }
+  if (meta.ttft_ms) bits.push('<span title="time to first token · total">' + secs(meta.ttft_ms) + ' / ' + secs(meta.latency_ms || 0) + '</span>');
+  else if (meta.latency_ms) bits.push('<span title="total time">' + secs(meta.latency_ms) + '</span>');
+  if (usage && (usage.completion_tokens || usage.total_tokens)) {
+    const think = meta.reasoning_tokens ? ' (' + meta.reasoning_tokens + ' thinking)' : '';
+    bits.push('<span title="prompt → answer tokens">' + (usage.prompt_tokens || 0) + ' → ' + (usage.completion_tokens || 0) + think + ' tok</span>');
+  }
+  const bill = meta.billing || '';
+  if (bill) {
+    const c = costText(meta);
+    bits.push('<span class="tag ' + escapeHtml(bill) + '">' + escapeHtml(bill) + (c ? ' ' + escapeHtml(c) : '') + '</span>');
+  }
+  if (meta.approximate) bits.push('<span class="tag warn">approximate</span>');
+  if (meta.escalated) bits.push('<span class="tag warn" title="' + escapeHtml(meta.verify_reason || '') + '">escalated</span>');
+  const steps = (meta.ladder && meta.ladder.length) ? meta.ladder
+    : (meta.fallback_path || []).map((k, i, all) => ({key: k, ok: i === all.length - 1 && !failed, reason: '', ms: 0}));
+  let ladder = '';
+  if (steps.length > 1 || failed || meta.escalated) {
+    const refused = steps.filter(x => !x.ok).length;
+    // With search, each round is one rung: three rungs of one model are
+    // three rounds, not two refusals.
+    const tried = (meta.search && meta.search.length && !refused) ? steps.length + ' rounds' : steps.length + ' tried';
+    bits.push('<button class="route-toggle" type="button" data-panel="ladder">' + (refused ? refused + ' refused · ' : '') + tried + ' ▸</button>');
+    ladder = '<div class="ladder" hidden>' + steps.map(x =>
+      '<div class="ladder-row"><span class="mark ' + (x.ok ? 'ok' : 'no') + '">' + (x.ok ? '✓' : '✕') + '</span>' +
+      '<span class="k" title="' + escapeHtml(x.key) + '">' + escapeHtml(x.key) + '</span>' +
+      '<span class="why">' + escapeHtml(x.ok ? 'answered' : (x.reason || 'refused')) + '</span>' +
+      '<span class="ms">' + (x.ms ? secs(x.ms) : '') + '</span></div>').join('') + '</div>';
+  }
+  let searchPanel = '';
+  const ss = meta.search || [];
+  if (ss.length) {
+    const bad = ss.filter(x => !x.ok && !x.skipped).length;
+    const label = ss.every(x => x.skipped) ? 'search skipped'
+      : ss.length + (ss.length === 1 ? ' search' : ' searches') + (bad ? ' (' + bad + ' failed)' : '');
+    bits.push('<button class="route-toggle" type="button" data-panel="search-steps">' + label + ' ▸</button>');
+    searchPanel = '<div class="ladder search-steps" hidden>' + ss.map(x => {
+      const tool = x.tool === 'web_read' ? 'read' : (x.tool === 'web_search_recent' ? 'recent' : 'search');
+      const what = x.ok ? (x.tool === 'web_read' ? 'read' : x.count + ' results') : (x.error || 'failed');
+      const src = (x.sources || []).filter(Boolean).slice(0, 5).map(u =>
+        '<a href="' + escapeHtml(u) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(u) + '">' + escapeHtml(hostOf(u)) + '</a>').join('');
+      const flag = (x.guard && x.guard.length) ? ' <span class="tag warn" title="' + escapeHtml(x.guard.join(', ')) + '">suspicious text</span>' : '';
+      return '<div class="ladder-row search-row"><span class="mark ' + (x.ok ? 'ok' : 'no') + '">' + (x.ok ? '✓' : '✕') + '</span>' +
+        '<span class="q" title="' + escapeHtml(x.query || '') + '"><span class="tool">' + tool + '</span>' + escapeHtml(x.query || '') + '</span>' +
+        '<span class="why">' + escapeHtml(what) + flag + '</span>' +
+        '<span class="ms">' + (x.ms ? secs(x.ms) : '') + '</span>' +
+        (src ? '<div class="search-src">' + src + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+  return '<div class="route">' + bits.join('<span class="sep">·</span>') + '</div>' + ladder + searchPanel;
+}
+messagesList.addEventListener('click', e => {
+  const t = e.target.closest('.route-toggle');
+  if (!t) return;
+  const lad = t.closest('.bubble-meta').querySelector('.' + (t.dataset.panel || 'ladder'));
+  if (!lad) return;
+  lad.hidden = !lad.hidden;
+  t.textContent = t.textContent.replace(/[▸▾]$/, lad.hidden ? '▸' : '▾');
+});
 
 function appendUserMessage(content, attachments) {
   if (welcomeHero && welcomeHero.parentNode) {
@@ -2795,34 +3134,33 @@ async function sendMessage() {
   transcript.push({ role: 'user', text: text, attachments: currentAtts });
   saveSession();
 
-  const isStream = optStream ? optStream.checked : true;
-  const isThinking = optThinking ? optThinking.checked : false;
+  const isStream = true;
   const model = (modelSelect && modelSelect.value) ? modelSelect.value : 'auto';
-  const privacy = (optPrivacy && optPrivacy.checked) ? 'strict' : 'default';
-
   const cleanMessages = history.filter(m => m && m.content);
-
-  const payload = {
+  const payload = Object.assign({
     model: model,
     messages: cleanMessages,
     stream: isStream,
-    enable_thinking: isThinking,
-    privacy: privacy,
-  };
+    stream_options: {include_usage: true},
+  }, MODES[modeSelect.value].fields);
 
   const assistantMsg = createAssistantMessage();
   let fullContent = '';
   let routerMeta = null;
+  let usage = null;
+  const withSearch = searchActive();
+  const liveSteps = [];
 
   setGenerating(true);
   abortController = new AbortController();
 
   try {
-    const response = await fetch('/v1/chat/completions', {
+    const response = await fetch(withSearch ? '/v1/chat/search' : '/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Accept': isStream ? 'text/event-stream, application/json' : 'application/json'
+        'Accept': isStream ? 'text/event-stream, application/json' : 'application/json',
+        'X-Waypost-Meta': '1'
       },
       body: JSON.stringify(payload),
       signal: abortController.signal
@@ -2832,6 +3170,8 @@ async function sendMessage() {
       const errJson = await response.json().catch(() => ({}));
       const errMsg = (errJson.error && errJson.error.message) ? errJson.error.message : response.statusText;
       assistantMsg.contentEl.innerHTML = '<span style="color:var(--red);background:var(--red-bg);padding:8px 12px;border-radius:6px;display:inline-block">Error: ' + escapeHtml(errMsg) + '</span>';
+      // A refusal carries its route too: show who was tried and why.
+      if (errJson.router) assistantMsg.metaEl.innerHTML = routeHtml(errJson.router, null, true);
       setGenerating(false);
       return;
     }
@@ -2852,12 +3192,22 @@ async function sendMessage() {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
           const dataStr = trimmed.slice(5).trim();
-          if (dataStr === '[DONE]') break;
+          if (dataStr === '[DONE]') continue;
           try {
             const chunk = JSON.parse(dataStr);
+            if (chunk.object === 'waypost.route') { routerMeta = chunk.router; continue; }
+            if (chunk.object === 'waypost.search') {
+              const st = chunk.step || {};
+              if (st.state === 'running') liveSteps.push(st); else liveSteps[liveSteps.length - 1] = st;
+              assistantMsg.contentEl.innerHTML = searchLiveHtml(liveSteps) + '<span class="cursor-blink"></span>';
+              messagesContainer.scrollTop = messagesContainer.scrollHeight;
+              continue;
+            }
+            if (chunk.usage) usage = chunk.usage;
             if (chunk.error) {
               const errMsg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message || JSON.stringify(chunk.error));
               assistantMsg.contentEl.innerHTML = '<span style="color:var(--red);background:var(--red-bg);padding:8px 12px;border-radius:6px;display:inline-block">Error: ' + escapeHtml(errMsg) + '</span>';
+              if (chunk.router) assistantMsg.metaEl.innerHTML = routeHtml(chunk.router, null, true);
               return;
             }
             const c0 = (chunk.choices && chunk.choices[0]) || {};
@@ -2890,6 +3240,7 @@ async function sendMessage() {
       const m0 = (data.choices && data.choices[0] && data.choices[0].message) || {};
       fullContent = extractText(m0) || (typeof m0.content === 'string' ? m0.content : '');
       routerMeta = data.router;
+      usage = data.usage || null;
       if (!fullContent) {
         assistantMsg.contentEl.innerHTML = '<span style="color:var(--text-muted)">(Empty response from model)</span>';
       } else {
@@ -2902,10 +3253,11 @@ async function sendMessage() {
     }
 
     if (routerMeta) {
-      assistantMsg.metaEl.innerHTML = routerPillHtml(routerMeta);
+      assistantMsg.metaEl.innerHTML = routeHtml(routerMeta, usage);
     }
+    if (window.waypostRefresh) window.waypostRefresh();  // spend and quota moved
 
-    transcript.push({ role: 'assistant', text: fullContent, router: routerMeta || null });
+    transcript.push({ role: 'assistant', text: fullContent, router: routerMeta || null, usage: usage });
     saveSession();
   } catch (err) {
     if (err.name !== 'AbortError') {
@@ -2932,5 +3284,4 @@ restoreSession();
         .replace("__MARKDOWN_CSS__", MARKDOWN_CSS)
         .replace("__MARKDOWN_JS__", MARKDOWN_JS)
         .replace("__LOGO_URI__", _LOGO_URI)
-        .replace("__GLYPH_URI__", _GLYPH_URI)
-    )
+        )

@@ -27,6 +27,61 @@ import xml.etree.ElementTree as ET
 from .evidence import file_hashes
 
 
+# What run_artifact runs before the files. A failing test is a failing run:
+# pytest.main() returns its code instead of exiting, so a test file ending in
+# `pytest.main([...])` printed "5 failed" next to exit code 0 and
+# ARTIFACT_EXECUTION_OK, and its agent never fixed the code. Every pytest
+# run is counted, and any code but 0 fails the run — 5, no tests collected,
+# too. No .pyc, no .pytest_cache: they listed as the agent's files.
+_ARTIFACT_PRELUDE = """import runpy, sys, os
+sys.dont_write_bytecode = True
+_pytest_codes = []
+try:
+    import pytest as _pytest
+except ImportError:
+    _pytest = None
+else:
+    _pytest_main = _pytest.main
+    def _counted_main(*args, **kwargs):
+        code = _pytest_main(*args, **kwargs)
+        _pytest_codes.append(int(code))
+        return code
+    _pytest.main = _counted_main
+def _run_script(path):
+    try:
+        runpy.run_path(path, run_name='__main__')
+    except SystemExit as exc:
+        if exc.code not in (None, 0): raise
+def _run_tests(path):
+    # append: pytest's default puts the test's own directory first on the
+    # path, ahead of the deliverable run_artifact was asked to test.
+    code = 5 if _pytest is None else int(_pytest_main(
+        [path, '-p', 'no:cacheprovider', '--import-mode=append']))
+    if code == 5:
+        # No test functions: a script of top-level asserts, run as one.
+        _run_script(path)
+    else:
+        _pytest_codes.append(code)
+def _check_tests():
+    failed = [c for c in _pytest_codes if c != 0]
+    if failed:
+        why = 'no tests were collected' if failed[0] == 5 else 'tests failed'
+        print(f'ARTIFACT_TESTS_FAILED: {why} (pytest exit code {failed[0]})')
+        sys.exit(1)
+"""
+
+
+def _is_test_file(path: Path) -> bool:
+    """A pytest file: its tests run through pytest, whether or not it has a
+    __main__ block. Without one, runpy defined the tests, ran none, and the
+    run passed."""
+    return path.name.startswith("test_") or path.stem.endswith("_test")
+
+
+# A path the agent's code could not open, as Python and pytest report it.
+_MISSING_PATH = re.compile(r"No such file or directory: '([^']+)'|file or directory not found: (\S+)")
+
+
 class _TextExtractor(HTMLParser):
     """Readable text of a web page: no scripts, styles or navigation noise."""
     SKIP = {"script", "style", "noscript", "svg", "head", "nav", "footer"}
@@ -81,8 +136,13 @@ class WorkspaceTools:
     _cache_guard = threading.Lock()
 
     def __init__(self, root: Path, output_prefix: str, allow_python: bool = False,
-                 allow_network: bool = False, read_only: bool = False):
+                 allow_network: bool = False, read_only: bool = False,
+                 search_url: str | None = None):
         self.root = root.resolve()
+        # The router's MCP search (POST {search_url}/search/call): several
+        # engines at once and a recency window. None, or a failure, falls
+        # back to the built-in search below.
+        self.search_url = search_url
         # A checker reads others' files by their workspace paths (as
         # read_file takes them), so its code runs from the workspace root: a
         # live checker got FileNotFoundError on a path read_file had just read.
@@ -113,7 +173,8 @@ class WorkspaceTools:
         if self.allow_python:
             cwd = ("the workspace root (open files by their workspace paths)" if read_only
                    else "your output directory")
-            tools["run_python"] = {"code": f"Python source; cwd is {cwd}. Sandboxed: writes "
+            tools["run_python"] = {"code": f"Python source; cwd is {cwd}; workspace paths are under "
+                                           "os.environ['WORKSPACE']. Sandboxed: writes "
                                            "only in your output directory; " + (
                                                "internet allowed (not localhost); `pip install <pkg>` goes "
                                                "to the swarm's shared library and is importable at once by "
@@ -127,6 +188,9 @@ class WorkspaceTools:
                                                 "news (15 min), reference (default, 1 h), stable (24 h); "
                                                 "it does not filter results by date",
                                    "refresh": "true to bypass cache and recheck"}
+            if self.search_url:
+                tools["web_search"]["window"] = ("optional day, week, month or year: only pages "
+                                                 "that recent (news, prices, releases)")
             tools["fetch_url"] = {"url": "http(s) page to read as text (public sites only)",
                                   "offset": "optional character offset for long pages",
                                   "freshness": "live, news, reference (default), or stable",
@@ -205,7 +269,11 @@ class WorkspaceTools:
                 result["note"] = "other agents have a file with this name: " + ", ".join(others)
             return json.dumps(result)
         if name == "web_search" and self.allow_network:
-            return self._cached_web("search", arguments, lambda: self._web_search(str(arguments.get("query", ""))))
+            window = arguments.get("window") or None
+            if window is not None and window not in ("day", "week", "month", "year"):
+                raise ValueError("window must be day, week, month or year")
+            return self._cached_web("search", arguments,
+                                    lambda: self._web_search(str(arguments.get("query", "")), window))
         if name == "fetch_url" and self.allow_network:
             offset = int(arguments.get("offset", 0) or 0)
             if offset < 0:
@@ -254,10 +322,39 @@ class WorkspaceTools:
             return url, response
         raise ValueError("Too many redirects")
 
-    def _web_search(self, query: str) -> str:
+    def _router_search(self, query: str, window: str | None) -> list[dict]:
+        tool = "web_search_recent" if window else "web_search"
+        arguments = {"query": query, "num": 8, **({"freshness": window} if window else {})}
+        response = self._client().post(self.search_url.rstrip("/") + "/search/call",
+                                       json={"tool": tool, "arguments": arguments, "max_chars": 40000},
+                                       timeout=self.request_timeout)
+        if response.status_code != 200:
+            raise ValueError(f"http_{response.status_code}")
+        body = response.json()
+        if not body.get("ok"):
+            raise ValueError(body.get("error") or "search failed")
+        data = json.loads(body.get("text") or "{}")
+        return [{"title": r.get("title", ""), "url": r.get("url", ""),
+                 "snippet": str(r.get("snippet", ""))[:300],
+                 **({"engines": r["engines"]} if r.get("engines") else {}),
+                 **({"published_at": r["published_at"]} if r.get("published_at") else {})}
+                for r in (data.get("results") or []) if isinstance(r, dict) and r.get("url")]
+
+    def _web_search(self, query: str, window: str | None = None) -> str:
         if not query.strip():
             raise ValueError("web_search needs a query")
         failures = []
+        if self.search_url:
+            try:
+                results = self._router_search(query, window)
+                return json.dumps({"query": query, "status": "ok" if results else "empty",
+                                   "provider": "footnote", **({"window": window} if window else {}),
+                                   "results": results}, ensure_ascii=False)
+            except Exception as exc:  # noqa: BLE001 - the built-in search is the fallback
+                failures.append({"provider": "footnote", "status": str(exc)[:200]})
+        if window:
+            # The built-in channels have no honest date filter (see below).
+            failures.append({"provider": "built-in", "status": f"window={window} not applied"})
         try:
             _public_host(urlparse(self.SEARCH_URL).hostname)
             # freshness is how long a cached result may be reused, never a
@@ -397,12 +494,16 @@ class WorkspaceTools:
                 raise ValueError("run_artifact requires an existing Python file in the workspace")
         names = [str(item.relative_to(self.root)) for item in paths]
         before = file_hashes(self.root, names)
-        code = "import runpy, sys, os\n"
-        for item in paths:
-            code += f"os.chdir({str(item.parent)!r})\nsys.path.insert(0, {str(item.parent)!r})\nsys.argv = [{str(item)!r}]\n"
-            code += (f"try:\n    runpy.run_path({str(item)!r}, run_name='__main__')\n"
-                     "except SystemExit as exc:\n    if exc.code not in (None, 0): raise\n")
-        code += "print('ARTIFACT_EXECUTION_OK')\n"
+        code = _ARTIFACT_PRELUDE
+        for index, item in enumerate(paths):
+            # The deliverable's directory stays first on the path: tests
+            # beside an older copy of the module imported that copy, and
+            # passed or failed the wrong code.
+            code += (f"os.chdir({str(item.parent)!r})\n"
+                     f"sys.path.insert({1 if index else 0}, {str(item.parent)!r})\n"
+                     f"sys.argv = [{str(item)!r}]\n")
+            code += f"{'_run_tests' if _is_test_file(item) else '_run_script'}({str(item)!r})\n"
+        code += "_check_tests()\nprint('ARTIFACT_EXECUTION_OK')\n"
         result = json.loads(self._python(code, timeout))
         if file_hashes(self.root, names) != before:
             result.update(exit_code=1, error="Artifact changed during execution")
@@ -456,7 +557,8 @@ class WorkspaceTools:
         env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", MPLBACKEND="Agg")
         env.update(HOME=str(self.scratch), TMPDIR=str(self.scratch), PIP_TARGET=str(self.lib),
                    PIP_CACHE_DIR=str(self.scratch / "pip-cache"), PIP_DISABLE_PIP_VERSION_CHECK="1",
-                   SWARM_LIB=str(self.lib))
+                   SWARM_LIB=str(self.lib), WORKSPACE=str(self.root),
+                   PYTEST_ADDOPTS="-p no:cacheprovider")
         # -I drops the working directory and ignores PYTHONPATH: put the
         # agent's own directory (its modules) and the shared library back.
         # Without the first, `import hello_world` failed on a file the agent
@@ -482,6 +584,34 @@ class WorkspaceTools:
                 proc.wait()
             output.seek(0)
             result = output.read(20001)
-        return json.dumps({"exit_code": proc.returncode, "timed_out": timed_out,
-                           "output": result[:20000].decode(errors="replace"),
-                           "truncated": len(result) > 20000})
+        text = result[:20000].decode(errors="replace")
+        out = {"exit_code": proc.returncode, "timed_out": timed_out, "output": text,
+               "truncated": len(result) > 20000}
+        if hint := self._path_hint(text, cwd=self.root if self.read_only else self.output):
+            out["hint"] = hint
+        return json.dumps(out)
+
+    def _path_hint(self, output: str, cwd: Path) -> str:
+        """Where a path the code could not open really is. read_file takes
+        workspace paths ("artifacts/t/x/1/a.py", even "/artifacts/..."), but
+        code runs in the agent's own directory: live agents read a file,
+        failed to open the same path from Python, and listed and re-read it
+        until the stuck check ended them. A line in the tool description did
+        not stop it; the exact path at the moment of failure is for that."""
+        fixes = []
+        for match in _MISSING_PATH.finditer(output):
+            missing = (match.group(1) or match.group(2) or "").rstrip(".,;:'\"")
+            if not missing or missing in (f for f, _ in fixes):
+                continue
+            try:
+                here = (cwd / missing).resolve()
+                there = self._path(missing)
+            except (ValueError, OSError):
+                continue
+            if there.exists() and here != there:
+                fixes.append((missing, str(there)))
+        if not fixes:
+            return ""
+        found = "; ".join(f"'{m}' is {p}" for m, p in fixes[:3])
+        return (f"Your code runs in {cwd}, not the workspace root. {found}. "
+                "Use those absolute paths, or os.path.join(os.environ['WORKSPACE'], <workspace path>).")

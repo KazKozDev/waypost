@@ -86,6 +86,10 @@ class TruncatedAnswer(ValueError):
 
 
 MAX_TOKENS_CEILING = 32768
+# How many times one call doubles its room after a cut-off answer. An agent
+# writing a whole file in one write_file call needed more than one doubling
+# (1536 -> 3072 still cut), and every step after it was cut the same way.
+MAX_ROOM_DOUBLINGS = 3
 
 
 class Answer(str):
@@ -106,8 +110,16 @@ class WaypostLLM:
                  session: str, system: str, client: httpx.Client | None = None,
                  schema: dict | None = None, avoid_families: list[str] | None = None,
                  tier_hint: str | None = None, prefer_model: str | None = None,
-                 tools: list[dict] | None = None, deadline_s: float | None = None):
+                 tools: list[dict] | None = None, deadline_s: float | None = None,
+                 task_class: str | None = None, work_role: str | None = None,
+                 thinking_mode: bool = False, max_tokens: int | None = None):
         self.config, self.budget, self.store = config, budget, store
+        # Output room for this call; after a cut-off answer, the room that
+        # was needed (the backend starts this agent's next step there).
+        self.room = max(config.max_tokens, max_tokens or 0)
+        # The agent's role (roles.py): which class the router routes it as,
+        # and the key it learns that role's results under.
+        self.task_class, self.work_role, self.thinking_mode = task_class, work_role, thinking_mode
         self.tools = tools
         self.deadline_s = deadline_s
         self.session, self.system, self.client = session, system, client
@@ -152,7 +164,7 @@ class WaypostLLM:
         payload = {
             "model": self.config.model,
             "messages": conversation,
-            "max_tokens": self.config.max_tokens, "temperature": 0.2,
+            "max_tokens": self.room, "temperature": 0.2,
             "stream": False, "session_id": self.session,
             "latency_class": "batch", "no_cache": True,
             "idempotency_key": str(uuid.uuid4()),
@@ -182,21 +194,30 @@ class WaypostLLM:
             payload["tier_hint"] = self.tier_hint
         if self.prefer_model:
             payload["prefer_model"] = self.prefer_model
+        if self.task_class:
+            payload["task_class"] = self.task_class
+        if self.work_role:
+            payload["work_role"] = self.work_role
+        if self.thinking_mode:
+            payload["thinking_mode"] = True
         if self.config.privacy == "strict":
             payload["privacy"] = "strict"
-        try:
-            content = self._exchange(payload)
-        except TruncatedAnswer as exc:
-            # A cut-off answer is a budget problem, not a model failure: one
-            # more try with twice the room before the swarm gives up on it.
-            if payload["max_tokens"] >= MAX_TOKENS_CEILING:
-                raise
-            payload["max_tokens"] = min(MAX_TOKENS_CEILING, payload["max_tokens"] * 2)
-            payload["idempotency_key"] = str(uuid.uuid4())
-            self.store.event("llm_error", session=self.session, status=200,
-                             error=f"{exc} — retrying with max_tokens={payload['max_tokens']}")
-            self.budget.reserve()
-            content = self._exchange(payload)
+        doublings = 0
+        while True:
+            try:
+                content = self._exchange(payload)
+                break
+            except TruncatedAnswer as exc:
+                # A cut-off answer is a budget problem, not a model failure:
+                # try again with twice the room before the swarm gives up.
+                if payload["max_tokens"] >= MAX_TOKENS_CEILING or doublings >= MAX_ROOM_DOUBLINGS:
+                    raise
+                doublings += 1
+                payload["max_tokens"] = self.room = min(MAX_TOKENS_CEILING, payload["max_tokens"] * 2)
+                payload["idempotency_key"] = str(uuid.uuid4())
+                self.store.event("llm_error", session=self.session, status=200,
+                                 error=f"{exc} — retrying with max_tokens={payload['max_tokens']}")
+                self.budget.reserve()
         self.last_response = content
         return content
 
@@ -243,7 +264,9 @@ class WaypostLLM:
             raise ValueError(f"Waypost returned no choices (provider={router.get('provider')}, model={router.get('model')})")
         choice = choices[0]
         if choice.get("finish_reason") == "length":
-            raise TruncatedAnswer(f"Waypost response was truncated at max_tokens={payload['max_tokens']}")
+            router = data.get("router") or {}
+            by = f" by {router.get('provider')}/{router.get('model')}" if router.get("model") else ""
+            raise TruncatedAnswer(f"Waypost response was truncated at max_tokens={payload['max_tokens']}{by}")
         message = choice["message"]
         content = message.get("content")
         calls = message.get("tool_calls") or []
@@ -288,8 +311,28 @@ class SwarmsBackend:
         self.agent_class = Agent
         self.config, self.budget, self.store = config, budget, store
         self._capacity: tuple[float, int | None] = (0.0, None)
+        # The output room each agent turned out to need. Its next step
+        # writes the same kind of thing: starting it at the default room
+        # cut it again, and each cut is a whole wasted call.
+        self._room: dict[str, int] = {}
 
     CAPACITY_TTL_S = 15.0
+
+    def report_verdict(self, offering: str, task_class: str, work_role: str, good: bool) -> None:
+        """Tell the router how a checker judged this model's work in this
+        role: the only quality signal the bandit gets for a swarm step (its
+        own verifier sees the shape of a tool call, not whether the work
+        held up). In the background, and lost if the router is down."""
+        def send():
+            try:
+                with httpx.Client(trust_env=False) as client:
+                    client.post(self.config.base_url.rstrip("/") + "/feedback", timeout=5.0,
+                                json={"offering": offering, "task_class": task_class,
+                                      "work_role": work_role, "rating": "good" if good else "bad"})
+            except httpx.HTTPError:
+                pass
+
+        threading.Thread(target=send, name="waypost-swarm-verdict", daemon=True).start()
 
     def capacity(self, tokens: int = 6000) -> int | None:
         """How many models the router could serve a swarm step on now; None
@@ -310,11 +353,21 @@ class SwarmsBackend:
     def ask(self, role: str, system: str, prompt: str, schema: dict | None = None,
             avoid_families: list[str] | None = None, tier_hint: str | None = None,
             prefer_model: str | None = None, tools: list[dict] | None = None,
-            deadline_s: float | None = None) -> str:
-        llm = WaypostLLM(self.config, self.budget, self.store,
-                         f"{self.store.directory.name}:{role}", system, schema=schema,
+            deadline_s: float | None = None, task_class: str | None = None,
+            work_role: str | None = None, thinking_mode: bool = False) -> str:
+        session = f"{self.store.directory.name}:{role}"
+        llm = WaypostLLM(self.config, self.budget, self.store, session, system, schema=schema,
                          avoid_families=avoid_families, tier_hint=tier_hint, prefer_model=prefer_model,
-                         tools=tools, deadline_s=deadline_s)
+                         tools=tools, deadline_s=deadline_s, task_class=task_class,
+                         work_role=work_role, thinking_mode=thinking_mode,
+                         max_tokens=self._room.get(session))
+        try:
+            return self._ask(llm, role, system, prompt, tools)
+        finally:
+            if llm.room > self.config.max_tokens:
+                self._room[session] = llm.room
+
+    def _ask(self, llm: WaypostLLM, role: str, system: str, prompt: str, tools) -> str:
         if tools:
             # An agent step is one call; the swarms Agent wrapper adds nothing
             # to it but a warning about the model name.

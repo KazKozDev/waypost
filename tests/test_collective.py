@@ -530,6 +530,49 @@ def test_truncated_answer_is_retried_with_more_room(tmp_path, monkeypatch):
     assert sent == [4096, 8192] and budget.state["calls"] == 2
 
 
+def _cut(times, sent):
+    def post(self, url, **kwargs):
+        sent.append(kwargs["json"]["max_tokens"])
+        finish = "length" if len(sent) <= times else "stop"
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "choices": [{"message": {"content": '{"ok":true}'}, "finish_reason": finish}],
+            "router": {"provider": "p", "model": "m"}})
+    return post
+
+
+def test_a_file_too_long_for_one_doubling_gets_more(tmp_path, monkeypatch):
+    from waypost.swarm.llm import TruncatedAnswer, WaypostLLM
+    store = RunStore(tmp_path)
+    config = SwarmConfig(max_tokens=1536)
+    budget = Budget(config, {"calls": 0}, store)
+    sent = []
+    monkeypatch.setattr(httpx.Client, "post", _cut(3, sent))
+    assert WaypostLLM(config, budget, store, "s", "system").run("task") == '{"ok":true}'
+    assert sent == [1536, 3072, 6144, 12288]
+    sent.clear()
+    monkeypatch.setattr(httpx.Client, "post", _cut(9, sent))
+    with pytest.raises(TruncatedAnswer, match="by p/m"):
+        WaypostLLM(config, budget, store, "s", "system").run("task")
+    assert sent == [1536, 3072, 6144, 12288]  # three doublings, then the swarm decides
+
+
+def test_an_agent_starts_its_next_step_with_the_room_it_needed(tmp_path, monkeypatch):
+    from waypost.swarm.llm import SwarmsBackend
+    store = RunStore(tmp_path)
+    config = SwarmConfig(max_tokens=1536)
+    backend = object.__new__(SwarmsBackend)  # no swarms package needed for tool calls
+    backend.config, backend.budget, backend.store = config, Budget(config, {"calls": 0}, store), store
+    backend._room = {}
+    sent = []
+    tools = [{"type": "function", "function": {"name": "finish", "parameters": {"type": "object"}}}]
+    monkeypatch.setattr(httpx.Client, "post", _cut(1, sent))
+    backend.ask("t:goal:1", "system", "write the file", tools=tools)
+    monkeypatch.setattr(httpx.Client, "post", _cut(0, sent))
+    backend.ask("t:goal:1", "system", "next step", tools=tools)
+    backend.ask("t:other:1", "system", "another agent", tools=tools)
+    assert sent == [1536, 3072, 3072, 1536]
+
+
 def test_models_back_after_an_outage_continue_the_same_step(tmp_path):
     """Nobody answering says nothing about the approach: the same step is
     retried after a pause, no replan, no dead end on the board."""
@@ -601,15 +644,15 @@ def test_cli_run_starts_with_collective_defaults(tmp_path, monkeypatch):
     assert seen["config"].max_tokens == cli.SwarmConfig.model_fields["max_tokens"].default
 
 
-def test_default_output_reservation_leaves_small_tpm_providers_eligible():
-    """The router reserves prompt + max_tokens against tokens per minute.
-    With a 4096 default, every swarm prompt over ~1.9k tokens shut Groq
-    (6000 TPM) out of the ladder; a live run then got 503 'no available
-    candidates' while Groq had ~1000 requests left for the day."""
+def test_default_room_fits_a_written_file_without_a_retry():
+    """At 1536 a step writing a file was cut one call in ten to twenty and
+    paid again. The room was kept small so prompt + max_tokens fit Groq's
+    6000 TPM, but swarm prompts alone now exceed that (p50 ~7.3k over three
+    live runs), so the small room bought nothing."""
     from waypost.swarm.models import SwarmConfig
 
-    typical_prompt = 3300  # median swarm prompt measured over 1950 live calls
-    assert typical_prompt + SwarmConfig().max_tokens <= 6000
+    largest_answer_seen = 3044  # completion tokens, three live runs
+    assert SwarmConfig().max_tokens >= largest_answer_seen
 
 
 def test_outage_before_synthesis_still_hands_over_the_specialists_work(tmp_path):

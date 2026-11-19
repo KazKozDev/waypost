@@ -30,12 +30,16 @@ _WORKSPACE = {
                   {"path": _STR, "offset": _INT}, ["path"]),
     "write_file": ("Write a file inside your output directory.",
                    {"path": _STR, "content": _STR}, ["path", "content"]),
-    "run_python": ("Run Python in the sandbox and return its output.", {"code": _STR}, ["code"]),
+    "run_python": ("Run Python in the sandbox and return its output. It runs in your output directory; "
+                   "workspace paths are under os.environ['WORKSPACE'].", {"code": _STR}, ["code"]),
     "run_artifact": ("Run a workspace Python deliverable, then optionally its test script.",
                      {"path": _STR, "tests_path": _STR}, ["path"]),
     "web_search": ("Search the web: titles, URLs and snippets. freshness = how old a cached "
-                   "result may be; it does not filter by date.",
-                   {"query": _STR, "freshness": _FRESHNESS, "refresh": _BOOL}, ["query"]),
+                   "result may be; window = only pages from the last day/week/month/year "
+                   "(news, prices, releases).",
+                   {"query": _STR, "freshness": _FRESHNESS,
+                    "window": {"type": "string", "enum": ["day", "week", "month", "year"]},
+                    "refresh": _BOOL}, ["query"]),
     "fetch_url": ("Read a public web page as text (20000 chars from offset).",
                   {"url": _STR, "offset": _INT, "freshness": _FRESHNESS, "refresh": _BOOL}, ["url"]),
 }

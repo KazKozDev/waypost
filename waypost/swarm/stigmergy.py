@@ -23,6 +23,7 @@ from .evidence import (board_attachment, cited_urls, evidence_errors, file_hashe
                        research_findings)
 
 from .llm import TaskTimeLimit
+from .roles import ROLES, agent_hints, checker_hints
 from .models import Action
 
 # Safety net only.
@@ -126,6 +127,15 @@ BRIEF_BOARD_SHOWN = 12
 BRIEF_BOARD_TEXT = 300
 # Kinds whose check is meaningless without gathered evidence.
 EVIDENCE_KINDS = ("research", "analyze", "build")
+
+
+def _role_kind(task: dict) -> str:
+    """The role a task's agent plays. An "auto" task (the root, as a rule)
+    is whatever its first attempt turned out to be: a retry of a build is
+    a build, and so is the verdict on it."""
+    if task["kind"] in ROLES:
+        return task["kind"]
+    return task.get("work_kind") or task["kind"]
 
 
 def _looks_cut_off(text: str) -> bool:
@@ -772,7 +782,8 @@ class StigmergyMixin:
             task["last_worker"] = key
             task["work_started"] = time.time()
             task.setdefault("first_started", task["work_started"])
-        self.store.event("task_claimed", task=task["id"], attempt=task["attempts"], work_kind=task["kind"])
+        self.store.event("task_claimed", task=task["id"], attempt=task["attempts"], work_kind=task["kind"],
+                         needs=agent_hints(_role_kind(task), task["attempts"]))
         try:
             self._swarm_attempt(task, key)
         except TaskTimeLimit as exc:
@@ -792,13 +803,13 @@ class StigmergyMixin:
         with self._board_lock:
             avoid = self._poor_families(f"swarm-{task.get('work_kind') or task['kind']}") + task.get("tried_families", [])
         try:
-            # Whoever is near tries first; the heavy load goes to the strong:
-            # a first attempt may run on a mid-size model, a retry after a
-            # failure asks for a large one.
+            # The role sets what the model must be (roles.py); the router
+            # picks one among the living. A first attempt may run on a
+            # mid-size model, a retry after a failure asks for a large one.
             answer = self._worker(f"swarm agent ({task['kind']})", AGENT_RULES,
                                   json.dumps(self._board_brief(task), ensure_ascii=False), key,
                                   avoid_families=avoid or None,
-                                  tier_hint="M" if task["attempts"] == 1 else "L")
+                                  hints=agent_hints(_role_kind(task), task["attempts"]))
         except TaskTimeLimit:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1215,6 +1226,7 @@ class StigmergyMixin:
             self._on_final_verdict(task, key, answer, kind, files, problems, ok)
 
     def _on_final_verdict(self, task, key, answer, kind, files, problems, ok):
+        self._report_verdict(task, key, not problems and ok)
         if problems or not ok:
             task["verify_fails"] = task.get("verify_fails", 0) + 1
             self.store.event("verify_failed", task=task["id"], work_kind=kind, problems=problems[:8])
@@ -1235,6 +1247,18 @@ class StigmergyMixin:
         self.store.event("mark_done", task=task["id"], verified=True, files=files, work_kind=kind)
         self._post("fact", f"{task['id']} accepted: {answer[:200]}", task["id"])
         self._note_kind(task, success=True)
+
+    def _report_verdict(self, task, key, good):
+        """A checker's verdict on this attempt, to the router: how the
+        model that did it fares in this role. Once per attempt."""
+        report = getattr(getattr(self, "backend", None), "report_verdict", None)
+        record = self.state["records"].get(key, {})
+        role = _role_kind(task)
+        needs = ROLES.get(role)
+        if report is None or needs is None or not record.get("model_key") or record.get("verdict_reported"):
+            return
+        record["verdict_reported"] = True
+        report(record["model_key"], needs.task_class, role, good)
 
     def _verify(self, task: dict, kind: str, answer: str, files: list[str], *, attachment_problems=(), proposal=None):
         # A re-check after a repair starts from what was wrong, not from zero.
@@ -1301,7 +1325,7 @@ class StigmergyMixin:
                         avoid.append(family)
                 verdict = self._worker("independent checker", instruction, context, key, read_only=True,
                                        avoid_families=avoid or None,
-                                       max_failures=1, tier_hint="M")
+                                       max_failures=1, hints=checker_hints(kind))
             except Exception as exc:
                 if type(exc).__name__ in _PASSTHROUGH:
                     raise

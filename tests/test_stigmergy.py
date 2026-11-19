@@ -51,8 +51,10 @@ class Script:
         return self
 
     def ask(self, role, system, prompt, schema=None, avoid_families=None, tier_hint=None,
-            prefer_model=None):
+            prefer_model=None, **hints):
         self.calls.append(role)
+        self.hints = getattr(self, "hints", {})
+        self.hints[role] = hints
         self.systems[role] = system
         self.tiers = getattr(self, "tiers", {})
         self.tiers[role] = tier_hint

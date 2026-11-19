@@ -23,11 +23,14 @@ class SwarmConfig(StrictModel):
     max_rounds: int | None = Field(default=None, ge=1)
     max_steps: int | None = Field(default=40, ge=1)
     max_calls: int | None = Field(default=200, ge=1)
-    # The router reserves prompt + max_tokens against a provider's tokens-per-
-    # minute limit, so a large default shuts out providers with a small TPM
-    # (Groq: 6000) for every swarm prompt. Swarm answers are short (p50 ~300,
-    # p90 ~1400 tokens); a cut-off answer is retried with double the room.
-    max_tokens: int = Field(default=1536, ge=256, le=32768)
+    # Room for one answer. Most are short (p50 ~170 tokens), but a step that
+    # writes a file carries the whole file: at 1536 one call in ten to
+    # twenty was cut and paid again with double the room. The router
+    # reserves prompt + max_tokens against tokens per minute, which once
+    # kept this small for Groq (6000 TPM); swarm prompts now run ~7k tokens
+    # (p50 over three live runs), over that limit on their own, so a small
+    # room only cut answers. The largest answer in those runs was ~3k.
+    max_tokens: int = Field(default=4096, ge=256, le=32768)
     request_timeout: float = Field(default=1500, gt=0)
     max_seconds: float | None = Field(default=1800, gt=0)
     # One task's own clock (attempts, repairs and checks together). None: a

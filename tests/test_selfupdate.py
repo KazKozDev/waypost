@@ -92,6 +92,13 @@ def test_a_paid_offering_cannot_enter_a_free_only_pool():
     assert not ok and "free_only" in why
 
 
+def test_an_allowed_paid_provider_may_enter_a_free_only_pool():
+    paid = off("paid", free=False)
+    ok, _ = check_invariants(pool() + [paid], pool(),
+                             paid_providers=frozenset({paid.provider}))
+    assert ok
+
+
 def test_a_sound_pool_passes():
     ok, why = check_invariants(pool(5), pool(4))
     assert ok and why == ""

@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 swarm = ["swarms==15.0.3"]
+# Web search for the chat and the swarm through an MCP server (footnote-mcp).
+search = ["mcp>=1.20"]
 # Real embeddings instead of the lexical fallback (L1 classifier,
 # semantic cache, /v1/embeddings). The core works without them.
 ml = ["model2vec>=0.3"]

@@ -357,3 +357,52 @@ async def test_null_completion_token_details_do_not_crash(tmp_path):
 
     assert response.choices[0]["finish_reason"] == "tool_calls"
     assert response.usage.total_tokens == 14
+
+
+@pytest.mark.asyncio
+async def test_stream_route_carries_ttft_reasoning_and_cost(tmp_path):
+    """The route event the chat UI reads at the end of a stream."""
+    sse = (
+        b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":500,'
+        b'"total_tokens":1500,"completion_tokens_details":{"reasoning_tokens":400}}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
+
+    offering = Offering(provider="meta", model_id="muse", base_url="http://p.test/v1",
+                        caps={Capability.STREAM}, free=False, price_in=1e-7,
+                        price_out=2e-7, billing_note="coupon")
+    ledger = Ledger(tmp_path / "r.db")
+    ledger.register(offering)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    executor = Executor(OpenAICompatAdapter(client), ledger, CircuitBreaker(),
+                        Telemetry(tmp_path / "r.db"), enable_hedging=False,
+                        enable_exploration=False)
+    req = _request(stream=True)
+    meta = RouterMeta()
+    async for _ in executor.stream(req, classify_l0(req), [Candidate(offering, 1.0, {})], meta):
+        pass
+    await client.aclose()
+    assert meta.ladder == [{"key": "meta/muse", "ok": True, "reason": "", "status": 200,
+                            "ms": meta.latency_ms}]
+    assert meta.ttft_ms >= 0 and meta.reasoning_tokens == 400
+    assert meta.billing == "coupon"
+    assert meta.cost_usd == pytest.approx(1000 * 1e-7 + 500 * 2e-7)
+
+
+def test_spend_today_counts_billed_answers_that_failed_their_check(tmp_path):
+    """A paid answer that failed verification and escalated was still billed;
+    a refusal used no tokens and is neither spend nor 'unpriced'."""
+    t = Telemetry(tmp_path / "s.db")
+    profile = classify_l0(_request())
+    t.log_attempt("meta/muse", profile, ok=False, verdict="language_mismatch",
+                  tokens=300, actual_cost_usd=0.0004)
+    t.log_attempt("groq/x", profile, ok=True, verdict="ok", tokens=50, actual_cost_usd=None)
+    t.log_attempt("gemini/y", profile, ok=False, verdict="switch", tokens=0)
+    s = t.spend_today()
+    assert s["usd"] == pytest.approx(0.0004)
+    assert s["by_provider"] == {"meta": pytest.approx(0.0004)}
+    assert s["unpriced_requests"] == 1

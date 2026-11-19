@@ -86,6 +86,13 @@ class ChatRequest(BaseModel):
     # model at most, no self-consistency sampling, no fan-out. Those turn
     # one bad answer into a dozen calls against free daily quotas.
     escalation: Literal["full", "light"] | None = None
+    # Router extension: the kind of work, from a caller that knows it (a
+    # swarm agent's role). task_class replaces the classifier's guess, so
+    # the manifest's per-class quality applies; work_role keys what the
+    # bandit learns, so which model checks well is learned apart from
+    # which model builds well.
+    task_class: Literal["code", "reasoning", "extraction", "chat"] | None = None
+    work_role: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
 
     def provider_payload(self, model_id: str) -> dict[str, Any]:
         """Provider request body: router extensions stripped out."""
@@ -104,6 +111,8 @@ class ChatRequest(BaseModel):
             "tier_hint",
             "prefer_model",
             "escalation",
+            "task_class",
+            "work_role",
             "model",
             "stream",
             "max_completion_tokens",
@@ -167,6 +176,20 @@ class RouterMeta(BaseModel):
     l1_prediction: dict[str, Any] | None = None
     is_exploration: bool = False
     saved_usd: float = 0.0
+    # What the route looked like to the person who asked. ladder: one step
+    # per rung tried — {key, ok, reason, status, ms}; fallback_path keeps
+    # its old shape (keys only) for the readers that parse it.
+    ladder: list[dict[str, Any]] = Field(default_factory=list)
+    # First streamed token; 0 for a non-streamed answer (there is none).
+    ttft_ms: int = 0
+    reasoning_tokens: int | None = None
+    # local | free | paid | coupon (manifest "billing"). cost_usd: the bill
+    # when the provider sent one, else tokens × list price; None = unknown.
+    billing: str = ""
+    cost_usd: float | None = None
+    # Web searches made for this answer (the chat's search loop only):
+    # {tool, query, ok, ms, count, sources, error, guard}.
+    search: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
@@ -219,11 +242,20 @@ class RequestProfile(BaseModel):
     embedder_version: str = ""
     embedding: Any | None = None  # routing only; semantic cache is separate
 
+    # The caller's role for this step (ChatRequest.work_role), or "".
+    role: str = ""
+
     @property
     def task_class(self) -> str:
         if not self.task_probs:
             return "unknown"
         return max(self.task_probs.items(), key=lambda kv: kv[1])[0]
+
+    @property
+    def learn_class(self) -> str:
+        """The bandit's key: the class, and the role when there is one.
+        Priors still come from the plain class."""
+        return f"{self.task_class}@{self.role}" if self.role else self.task_class
 
     @property
     def est_total_tokens(self) -> int:

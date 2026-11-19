@@ -12,6 +12,7 @@ it is small, and the hot path must not hit the database.
 """
 from __future__ import annotations
 
+import fnmatch
 import logging
 import os
 import re
@@ -85,6 +86,16 @@ class Offering:
             return self.quality[task_class]
         return self.quality_score
 
+    def may_spend(self, free_only: bool, paid_providers: frozenset[str] = frozenset()) -> bool:
+        """May the router call it? Free always; paid only with free_only off
+        or when the user chose to pay for it: an entry names the provider
+        ("groq": a key moved to a pay-per-token plan) or a model pattern
+        ("meta/*-contributor": only the models a coupon covers)."""
+        if self.free or not free_only:
+            return True
+        key = self.key
+        return any(p == self.provider or fnmatch.fnmatchcase(key, p) for p in paid_providers)
+
     weight: float = 1.0  # manual preference multiplier
     enabled: bool = True
     # False: the provider's models are exactly the manifest's — discovery
@@ -123,6 +134,43 @@ class Offering:
     # necessity: mlx-lm holds weights in shared memory, and two heavy
     # generations at once contend for memory, not speed.
     concurrency: int | None = None
+
+    # Sent as reasoning_effort unless the request asks for thinking
+    # (thinking_mode). For cloud models that always reason first (Meta
+    # Muse: ~230 reasoning tokens for a one-word reply, 41 at "minimal").
+    reasoning_effort: str | None = None
+
+    # USD per token, from the manifest (price: {in, out} per 1M) or from
+    # the provider's /models list prices. None = not known.
+    price_in: float | None = None
+    price_out: float | None = None
+    # How a paid model is paid for, as the UI should say it: "coupon" for
+    # a credit the user holds (manifest billing:), else plain "paid".
+    billing_note: str = ""
+    # A paid model cheap enough to compete with free ones on easy tasks
+    # (a flat subscription's light model); other paid models wait behind
+    # every free candidate unless the task is hard.
+    spend_first: bool = False
+
+    def billing(self) -> str:
+        if self.is_local:
+            return "local"
+        if self.free:
+            return "free"
+        return self.billing_note or "paid"
+
+    def estimate_cost(self, prompt_tokens: int | None, completion_tokens: int | None) -> float | None:
+        """tokens × list price; completion tokens already include reasoning."""
+        if self.free or self.is_local:
+            return 0.0
+        if self.price_in is None or self.price_out is None:
+            return None
+        return (prompt_tokens or 0) * self.price_in + (completion_tokens or 0) * self.price_out
+
+    def set_prices(self, prices: dict[str, float]) -> None:
+        """/models list prices in the OpenRouter shape (USD per token)."""
+        if "prompt" in prices and "completion" in prices:
+            self.price_in, self.price_out = prices["prompt"], prices["completion"]
 
     def set_pricing(self, verdict: "pricing.Verdict") -> bool:
         """Apply a paidness verdict. True if the status changed.
@@ -244,6 +292,9 @@ def is_cloud_ollama_model(model_id: str) -> bool:
         or low == "cloud"
         or "/cloud/" in low
         or ":cloud/" in low
+        # Ollama's own names put it last: glm-5.3:cloud, gpt-oss:120b-cloud
+        or low.endswith(":cloud")
+        or low.endswith("-cloud")
     )
 
 
@@ -261,8 +312,15 @@ def _expand(url: str) -> str:
                         or m.group(0), url)
 
 
+def _per_token(price: dict, side: str) -> float | None:
+    """Manifest prices are written per 1M tokens, as providers list them."""
+    value = price.get(side)
+    return None if value is None else float(value) / 1_000_000
+
+
 def _parse_offering(provider: dict, model: dict) -> Offering:
     caps = {_CAP_MAP[c] for c in model.get("caps", []) if c in _CAP_MAP}
+    price = {**(provider.get("price") or {}), **(model.get("price") or {})}
     limits = {**provider.get("limits", {}), **model.get("limits", {})}
     declared = model.get("free", provider.get("free"))
     verdict = pricing.classify(model["id"], declared=declared)
@@ -310,6 +368,11 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         runtime_available=model.get("runtime_available", not is_local),
         prompt_cache=model.get("prompt_cache", provider.get("prompt_cache", "auto")),
         concurrency=model.get("concurrency", provider.get("concurrency")),
+        reasoning_effort=model.get("reasoning_effort", provider.get("reasoning_effort")),
+        price_in=_per_token(price, "in"),
+        price_out=_per_token(price, "out"),
+        billing_note=str(model.get("billing", provider.get("billing", "")) or ""),
+        spend_first=bool(model.get("spend_first", False)),
     )
 
 
@@ -520,6 +583,9 @@ class Registry:
                 value = getattr(old, field, None)
                 if value is not None:
                     setattr(o, field, value)
+            # List prices learned from /models (Groq); a manifest price wins.
+            if o.price_in is None and old.price_in is not None:
+                o.price_in, o.price_out = old.price_in, old.price_out
             # A billing proof outranks any later manifest claim.
             if not old.free and old.free_source == pricing.Source.BILLED.value:
                 o.free = False

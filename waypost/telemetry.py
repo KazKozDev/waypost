@@ -618,6 +618,44 @@ class Telemetry:
             "cloud": pcts(cloud_pool),
         }
 
+    def spend_today(self, now: float | None = None) -> dict:
+        """Money spent since local midnight: the provider's bill or tokens ×
+        list price, per provider. unpriced counts paid answers with no
+        known price — the total is then a floor, and the UI says so."""
+        import datetime as _dt
+
+        now = now or time.time()
+        midnight = _dt.datetime.fromtimestamp(now).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).timestamp()
+        with self._conn() as c:
+            # Every row, not only ok ones: an answer that failed its check
+            # (and escalated) was still billed.
+            rows = c.execute(
+                "SELECT offering, actual_cost_usd, tokens FROM attempts "
+                "WHERE ts >= ?",
+                (midnight,),
+            ).fetchall()
+        by_provider: dict[str, float] = {}
+        total, unpriced, paid = 0.0, 0, 0
+        for offering, cost, tokens in rows:
+            if cost is None:
+                if tokens:  # a refusal used no tokens and cost nothing
+                    unpriced += 1
+                continue
+            if cost > 0:
+                paid += 1
+                provider = (offering or "").split("/", 1)[0]
+                by_provider[provider] = by_provider.get(provider, 0.0) + cost
+                total += cost
+        return {
+            "usd": round(total, 6),
+            "paid_requests": paid,
+            "unpriced_requests": unpriced,
+            "by_provider": {k: round(v, 6) for k, v in sorted(by_provider.items())},
+            "since": midnight,
+        }
+
     def savings_stats(self, window_s: float = 30 * 86_400) -> dict:
         """Savings and token totals with explicit measurement coverage.
 

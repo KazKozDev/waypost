@@ -107,7 +107,7 @@ class Native:
         return self
 
     def ask(self, role, system, prompt, schema=None, avoid_families=None, tier_hint=None,
-            prefer_model=None, tools=None, deadline_s=None):
+            prefer_model=None, tools=None, deadline_s=None, **hints):
         self.seen.append({"role": role, "system": system, "prompt": prompt, "tools": tools,
                           "deadline_s": deadline_s})
         self.budget.reserve()

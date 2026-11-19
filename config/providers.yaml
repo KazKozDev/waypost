@@ -28,6 +28,11 @@
 #                  (needs a cache_control marker) | none
 #   concurrency    parallel-request cap (for a local model —
 #                  not tuning, but Mac Studio memory protection)
+#   price          { in, out } USD per 1M tokens, for paid models whose
+#                  /models has no prices; the UI shows cost and daily spend
+#   billing        how a paid model is paid, as the UI says it (coupon)
+#   spend_first    (model) a paid model cheap enough to compete with free
+#                  ones on easy tasks; other paid models wait behind them
 
 providers:
   # ------------------------------------------------ Ollama (Primary Local)
@@ -124,6 +129,46 @@ providers:
         limits: { rpd: 7000, tpm: 6000 }
         quality_score: 0.45
         ttft_p50_ms: 150
+
+  # ------------------------------------------------------------ Meta Muse
+  # Settings copied from the pi agent (~/.pi/agent/models-store.json).
+  # OpenAI-compatible /chat/completions, checked 2026-11-19: tools, json
+  # mode and reasoning_effort work. Every model reasons before it answers
+  # (60-280 reasoning tokens on a one-line prompt). Paid per token
+  # (contributor: $0.10 in / $0.20 out per 1M); the key's coupon covers it,
+  # so it is declared paid and let through by ROUTER_PAID_PROVIDERS=
+  # meta/*-contributor (the coupon covers only contributor models) —
+  # when the coupon runs out the bill is real.
+  # Headers: x-ratelimit-limit-requests 150, -tokens 3M (window not stated).
+  # discover: false — /models also lists image, voice and SAM models.
+  # reasoning_effort: minimal — "pong" took 233 reasoning tokens by default,
+  # 41 at minimal; "none" is refused (400). thinking_mode requests get the
+  # provider's default instead.
+  - name: meta
+    base_url: https://api.meta.ai/v1
+    api_key_env: META_API_KEY
+    trains_on_data: true
+    free: false
+    discover: false
+    reasoning_effort: minimal
+    billing: coupon
+    price: { in: 0.10, out: 0.20 }    # USD per 1M tokens (pi's list)
+    limits: { rpm: 150 }
+    models:
+      - id: muse-spark-1.3-contributor
+        tier: L
+        ctx_window: 1048576
+        max_output: 131072
+        caps: [tools, json, vision, stream]
+        quality_score: 0.85
+        ttft_p50_ms: 3000
+      - id: muse-spark-1.2-contributor
+        tier: L
+        ctx_window: 1048576
+        max_output: 131072
+        caps: [tools, json, vision, stream]
+        quality_score: 0.82
+        ttft_p50_ms: 2300
 
   # ------------------------------------------------------------ NVIDIA NIM
   # 100+ open-weights, ~40 RPM total per key, no daily cap.
@@ -269,5 +314,119 @@ providers:
         ttft_p50_ms: 1200
 
   # -------------------------------------------------------- Ollama Cloud
-  # Removed 2026-11-16: five configured models returned 402 on this key;
-  # Nemotron 3 Nano returned 410. The local Ollama fallback above is separate.
+  # Through the local Ollama daemon, signed in to the account that holds
+  # the subscription: the ":cloud" models run on ollama.com, the daemon
+  # proxies them, no key needed here. The OLLAMA_API_KEY in .env still gets
+  # 402 on ollama.com/v1 (2026-11-19) — it belongs to an account without
+  # credit, which is why this provider was removed on 2026-11-16.
+  # Checked 2026-11-19: all six answer a tool call in 0.4-1.3 s.
+  # qwen3.5:397b-cloud returned no choices, nemotron-3-super broken JSON.
+  # A flat subscription with usage limits: no per-token price, but not
+  # free either — declared paid ($0 a token) and let through by
+  # ROUTER_PAID_PROVIDERS, so easy tasks go to free providers first and
+  # the plan's quota is kept for hard ones.
+  # Not named "ollama": that name means models on this machine.
+  - name: ollama-cloud
+    base_url: http://127.0.0.1:11434/v1
+    trains_on_data: true
+    free: false
+    billing: subscription
+    price: { in: 0, out: 0 }
+    discover: false        # the daemon's /models lists local models too
+    models:
+      - id: deepseek-v4-pro:cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.88
+        ttft_p50_ms: 800
+      - id: kimi-k3:cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.87
+        ttft_p50_ms: 1300
+      - id: glm-5.3:cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.85
+        ttft_p50_ms: 600
+      - id: gpt-oss:120b-cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.82
+        ttft_p50_ms: 800
+      # The workhorse: pinned to the 10-17 snapshot (the ":cloud" alias
+      # moves). Light on the plan's usage and quick (0.5 s with a tool
+      # call), so it competes with free models on every task instead of
+      # waiting behind them like the heavy ones (spend_first).
+      - id: deepseek-v4.1-flash:1017-cloud
+        tier: M
+        ctx_window: 131072
+        max_output: 8192
+        caps: [tools, json, stream]
+        quality_score: 0.78
+        ttft_p50_ms: 500
+        spend_first: true
+      - id: glm-5.3-flash:cloud
+        tier: M
+        ctx_window: 131072
+        max_output: 8192
+        caps: [tools, json, stream]
+        quality_score: 0.74
+        ttft_p50_ms: 600
+
+  # ------------------------------------------- Alibaba Model Studio Token Plan
+  # A flat subscription (Individual Lite, paid until 2026-12-20, region
+  # Singapore). Its own plan key: an ordinary Model Studio key is refused
+  # here. Credits, not tokens: no per-token price, but a quota — declared
+  # paid ($0 a token) and let through by ROUTER_PAID_PROVIDERS, like
+  # ollama-cloud, so free providers take easy work first. Some models cost
+  # 40% fewer credits at night; qwen4-max-preview is 80% off for now.
+  # Checked 2026-11-19: all four answer a tool call (2-5 s) and JSON mode.
+  # The plan also lists deepseek-v4-pro, deepseek-v4.1-flash and glm-5.3 —
+  # left out: ollama-cloud already serves them on its own subscription.
+  # ctx_window is not stated by /models: a safe guess.
+  - name: alibaba-token-plan
+    base_url: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+    api_key_env: ALIBABA_TOKEN_PLAN_API_KEY
+    trains_on_data: true
+    free: false
+    billing: subscription
+    price: { in: 0, out: 0 }
+    discover: false        # /models lists image, audio and video models too
+    models:
+      - id: qwen4-max
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.88
+        ttft_p50_ms: 2500
+      - id: qwen4-max-preview
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.87
+        ttft_p50_ms: 1800
+      - id: qwen3.8-max
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.85
+        ttft_p50_ms: 2000
+      - id: qwen3.8-flash
+        tier: M
+        ctx_window: 131072
+        max_output: 8192
+        caps: [tools, json, stream]
+        quality_score: 0.77
+        ttft_p50_ms: 1500

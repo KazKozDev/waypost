@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from .coordinator import CoordinatorMixin
 from . import claims
-from .evidence import board_attachment, observations
+from .evidence import board_attachment, file_hashes, observations
 from .excerpt import page_excerpt, stalled_research_sources, terms_of
 from .native import NATIVE_RULES, PROSE_REPLY, tool_specs
 from .stigmergy import StigmergyMixin
@@ -185,6 +185,45 @@ def _observation_digest(observation: str) -> str:
         data = {k: v for k, v in data.items() if k not in ("fetched_at", "cache_hit", "freshness_class")}
         observation = json.dumps(data, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(str(observation).encode()).hexdigest()[:16]
+
+
+# Steps a build agent may take after a passing run before it is told to
+# deliver. Live agents ran their module and tests, saw them pass, then read
+# the same two files until all 40 steps were gone and never called finish;
+# each re-read from another offset looked new, so the stuck check let them be.
+BUILD_IDLE_STEPS = 3
+
+
+def idle_after_passing_run(history: list, root: Path) -> str | None:
+    """The observation_id of a successful run_artifact after which the agent
+    has done BUILD_IDLE_STEPS steps and changed nothing it ran. A failing run
+    or a write_file starts over, and so does a repair: a checker rejected the
+    result, and fixing it gets its own turn."""
+    passed, hashes, idle, tool = None, None, 0, None
+    for item in history:
+        if "action" in item:
+            tool = (item["action"] or {}).get("tool")
+            continue
+        if "observation" not in item:
+            continue
+        if str(item.get("observation_id", "")).startswith("repair-"):
+            passed, hashes, idle = None, None, 0
+        elif tool == "run_artifact":
+            try:
+                data = json.loads(item["observation"])
+            except (TypeError, ValueError):
+                data = None
+            ok = (isinstance(data, dict) and data.get("exit_code") == 0 and not data.get("timed_out")
+                  and isinstance(data.get("artifact_hashes"), dict) and data["artifact_hashes"])
+            passed, hashes, idle = (item.get("observation_id"), data["artifact_hashes"], 0) if ok else (None, None, 0)
+        elif tool == "write_file":
+            passed, hashes, idle = None, None, 0
+        elif passed:
+            idle += 1
+    if not passed or idle < BUILD_IDLE_STEPS:
+        return None
+    # Code run from run_python may have changed the files since.
+    return passed if file_hashes(root, list(hashes)) == hashes else None
 
 
 def _brief_evidence(entry: dict) -> dict:
@@ -937,7 +976,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
 
     def _structured_answer(self, role, instruction, context, schema, avoid_families=None,
                            max_failures=3, tier_hint=None, prefer_model=None, meta=None,
-                           tools=None, deadline=None, accept_prose=False):
+                           tools=None, deadline=None, accept_prose=False, hints=None):
         prompt = context
         if tools:
             # The functions carry the structure; a JSON schema and "return
@@ -958,6 +997,8 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             try:
                 extra = {k: v for k, v in (("avoid_families", avoid_families), ("tier_hint", tier_hint),
                                            ("prefer_model", prefer_model), ("tools", tools)) if v}
+                # The role's needs (roles.py): class, learning key, thinking.
+                extra.update({k: v for k, v in (hints or {}).items() if v})
                 if deadline is not None and (left := deadline()) != float("inf"):
                     extra["deadline_s"] = left
                 raw = self.backend.ask(role, system, prompt, schema=schema.model_json_schema(), **extra)
@@ -1053,8 +1094,11 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         directory = self.store.workspace / "artifacts" / key.replace(":", "/")
         if not directory.is_dir():
             return []
+        # Caches are not work: .pytest_cache sorted first and filled the
+        # 300 characters a stuck agent's report keeps of this list.
         return [str(path.relative_to(self.store.workspace)) for path in sorted(directory.rglob("*"))
-                if path.is_file()]
+                if path.is_file() and not any(part.startswith(".") or part == "__pycache__"
+                                              for part in path.relative_to(directory).parts)]
 
     def _artifact_fingerprint(self) -> str:
         root = self.store.workspace / "artifacts"
@@ -1150,7 +1194,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
         return terms_of(task.get("goal", ""), *queries[-6:])
 
     def _worker(self, role, instruction, context, key, read_only=False, avoid_families=None,
-                max_failures=3, tier_hint=None):
+                max_failures=3, tier_hint=None, hints=None):
         with self.budget.lock:
             record = self.state["records"].setdefault(key, {"history": [], "steps": 0, "status": "running"})
             if record["status"] == "done":
@@ -1167,8 +1211,12 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 # summary spent its 25 steps re-searching the five sources it
                 # had in hand and the run ended before it answered.
                 network = False
+        # The router's search sends the query to several engines; a strict
+        # run keeps the built-in one, as before.
+        search_url = self.config.base_url if network and self.config.privacy != "strict" else None
         tools = WorkspaceTools(self.store.workspace, "artifacts/" + key.replace(":", "/"),
-                               self.config.allow_python, network, read_only=read_only)
+                               self.config.allow_python, network, read_only=read_only,
+                               search_url=search_url)
         # Models guess the year from their training data: a checker threw out
         # sources dated 2026 as "future-dated, hallucinated" on a 2026 run.
         today = datetime.now(timezone.utc).date().isoformat()
@@ -1280,7 +1328,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             worker_context = context
             supplied_results = []
             step_instruction, step_specs = system_instruction, specs
-            sources = None
+            sources = build_wrap = None
             if self.config.engine == "swarm" and key.startswith("t:"):
                 task = self.state.get("tasks", {}).get(key.split(":")[1])
                 if task:
@@ -1304,6 +1352,15 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                              "Use work_kind=research for factual findings.")
                         step_specs = [s for s in specs if s["function"]["name"] == "finish"] if specs else None
                         self.store.event("research_wrap_up", task=key, sources=len(sources))
+                elif own:
+                    build_wrap = idle_after_passing_run(record["history"], self.store.workspace)
+                    if build_wrap:
+                        step_instruction += (f"\nYour deliverable ran successfully ({build_wrap}) and nothing "
+                                             "has changed since. Finish now with the result; cite "
+                                             f"{build_wrap} with an exact excerpt of its output in "
+                                             "checked_claims.")
+                        step_specs = [s for s in specs if s["function"]["name"] == "finish"] if specs else None
+                        self.store.event("build_wrap_up", task=key, observation_id=build_wrap)
             # One head per agent: the model that has been doing this attempt
             # is asked first again, while it is alive.
             meta: dict = {}
@@ -1313,9 +1370,12 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                                      avoid_families=avoid_families,
                                                      max_failures=max_failures, tier_hint=tier_hint,
                                                      prefer_model=record.get("model_key"), meta=meta,
-                                                     tools=step_specs, deadline=deadline if specs else None)
+                                                     tools=step_specs, deadline=deadline if specs else None,
+                                                     hints=hints)
             if sources is not None and action.kind != "final":
                 raise TaskTimeLimit("search stopped adding evidence")
+            if build_wrap and action.kind != "final":
+                raise TaskTimeLimit("its deliverable passed and it kept looking")
             if sources is not None and own["kind"] == "auto":
                 action = action.model_copy(update={"work_kind": "research"})
             with self.budget.lock:

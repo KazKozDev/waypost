@@ -345,3 +345,42 @@ async def test_all_providers_down_still_raises_without_cache(db):
     with pytest.raises(RouterError) as exc:
         await run(router, executor)
     assert exc.value.status_code == 502
+
+
+# --------------------------------------------------------- route ladder
+
+
+@pytest.mark.asyncio
+async def test_route_ladder_names_each_refusal_and_prices_the_answer(db, monkeypatch):
+    """The chat's route strip reads this: who was tried, why each one said
+    no, and what the answer cost (tokens × list price — Groq and Meta send
+    no bill)."""
+    monkeypatch.setenv("A_KEY", "a")
+    monkeypatch.setenv("B_KEY", "b")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "a":
+            return httpx.Response(404, json={"error": "no such model"})
+        return httpx.Response(200, json=ok_body("b"))
+
+    offerings = [
+        Offering(provider="a", model_id="gone", base_url="http://a:1/v1",
+                 api_key_env="A_KEY", caps=CAPS, quality_score=0.9),
+        Offering(provider="b", model_id="paid", base_url="http://b:2/v1",
+                 api_key_env="B_KEY", caps=CAPS, quality_score=0.5, free=False,
+                 price_in=1e-6, price_out=2e-6, billing_note="coupon"),
+    ]
+    router, executor, _ = build(handler, offerings, db)
+    router.free_only = False
+    resp, meta = await run(router, executor)
+    assert resp.model == "b/paid"
+    assert [(s["key"], s["ok"], s["reason"]) for s in meta.ladder] == [
+        ("a/gone", False, "model not found"),
+        ("b/paid", True, ""),
+    ]
+    assert meta.fallback_path == ["a/gone", "b/paid"]  # old shape kept
+    assert meta.billing == "coupon"
+    assert meta.cost_usd == pytest.approx(11 * 1e-6 + 5 * 2e-6)
+    spend = executor.telemetry.spend_today()
+    assert spend["usd"] == pytest.approx(meta.cost_usd)
+    assert spend["by_provider"] == {"b": pytest.approx(meta.cost_usd)}

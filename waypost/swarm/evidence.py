@@ -77,17 +77,39 @@ def source_attachment(available: dict, observation_id: str, excerpt: str) -> dic
     return {**saved, "observation_id": observation_id, "content": passage}
 
 
+def run_passage(output: str, excerpt: str) -> str | None:
+    """The span of a run's output that an excerpt quotes. Agents quote
+    several lines as one, joined by " / " or with "..." between them; every
+    piece must still be in the output, in order, and what is saved is the
+    output itself from the first piece to the last, not the agent's words.
+    A live build lost its attempt to "P1DT2H30M -> 95400.0 seconds / PT45S
+    -> 45.0" quoted from two lines that said exactly that."""
+    if excerpt in output:
+        return excerpt
+    pieces = [p.strip() for p in re.split(r"\.{3}|…| / |\n", excerpt) if p.strip()]
+    start = end = None
+    for piece in pieces:
+        pattern = r"\s+".join(re.escape(word) for word in piece.split())
+        match = re.compile(pattern).search(output, end or 0)
+        if not match:
+            return None
+        start = match.start() if start is None else start
+        end = match.end()
+    return output[start:end] if start is not None else None
+
+
 def board_attachment(available: dict, observation_id: str, excerpt: str, root: Path) -> dict:
     tool, data = available.get(observation_id, (None, {}))
     if tool != "run_artifact":
         return source_attachment(available, observation_id, excerpt)
     hashes = data.get("artifact_hashes")
+    passage = (run_passage(data.get("output", ""), excerpt)
+               if isinstance(excerpt, str) and excerpt.strip() and len(excerpt) <= 2000 else None)
     if (data.get("exit_code") != 0 or data.get("timed_out") or not hashes
             or file_hashes(root, list(hashes)) != hashes
-            or not isinstance(excerpt, str) or not excerpt.strip() or len(excerpt) > 2000
-            or excerpt not in data.get("output", "")):
+            or not passage or len(passage) > 2000):
         raise ValueError("Attach exact output from a successful run of the current artifact")
-    return {"artifact_hashes": hashes, "exit_code": 0, "content": excerpt,
+    return {"artifact_hashes": hashes, "exit_code": 0, "content": passage,
             "observation_id": observation_id}
 
 

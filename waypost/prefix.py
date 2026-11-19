@@ -108,6 +108,9 @@ def build_payload(
         # budget and returned a truncated reply after 15 minutes.
         payload["reasoning_effort"] = "none"
 
+    if o.reasoning_effort and not getattr(req, "thinking_mode", False):
+        payload["reasoning_effort"] = o.reasoning_effort
+
     if getattr(req, "thinking_mode", False):
         if "mlx" in o.provider.lower():
             payload["enable_thinking"] = True
