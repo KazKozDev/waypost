@@ -507,9 +507,10 @@ body:has(.app-sidebar) { padding-left: var(--sb-w); }
 }
 .sb-prov:hover { background: var(--bg-subtle); }
 .sb-prov .q { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.sb-prov .bill { font-size: 10px; color: var(--violet); margin-left: 5px; }
+.sb-prov .bill { font-size: 10px; color: var(--text-muted); margin-left: 5px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
-.dot.ok { background: var(--green); }
+/* Colour is for what needs a look: a working provider is plain. */
+.dot.ok { background: var(--text-secondary); }
 .dot.warn { background: var(--amber); }
 .dot.bad { background: var(--red); }
 .dot.off { background: transparent; border: 1px solid var(--text-muted); }
@@ -772,6 +773,17 @@ details[open] .accordion-arrow {
   .page-toolbar { padding: 9px 12px; gap: 8px; }
   .toolbar-group { gap: 8px; }
 }
+/* Reduce motion (System Settings → Accessibility → Display): no pulsing
+   status dots, blinking cursors or slides. Every state they show is also
+   written out in text. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 """
 
 
@@ -927,6 +939,12 @@ html,body{height:100%;overflow:hidden}
 .feed-item.result .feed-text{border-left:2px solid var(--green);padding:3px 0 3px 12px}
 .feed-text.md{white-space:normal;font-size:13.5px}
 .feed-log{border-top:1px solid var(--border-light);padding:9px 0;color:var(--text-secondary);font-size:12px;display:flex;gap:12px;align-items:baseline;min-width:0}
+.tool-log .tool-summary{color:var(--text)}.tool-log .tool-summary.failed{color:var(--text-muted)}
+.tool-links{margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:6px}.tool-links li{line-height:1.4}
+.tool-links a{color:var(--text);text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:2px}.tool-links a:hover{text-decoration-color:currentColor}
+.tool-host{margin-left:8px;font-size:11px;color:var(--text-muted)}.tool-note{color:var(--text-muted);font-size:11.5px;margin-top:1px}
+.tool-preview{margin-top:6px;padding:6px 9px;border-left:2px solid var(--border);color:var(--text-muted);font-family:var(--font-mono);font-size:11px;white-space:pre-wrap}
+.tool-raw{margin-top:6px}.tool-raw summary{cursor:pointer;font-size:11px;color:var(--text-muted)}.tool-raw pre{margin:6px 0 0;max-height:220px;overflow:auto;font-size:11px;white-space:pre-wrap;color:var(--text-muted)}
 .feed-log .log-time{font-family:var(--font-mono);font-size:10px;color:var(--text-muted);width:58px;flex:none}.feed-log .log-label{font-weight:650;color:var(--text);min-width:110px}.feed-log .log-detail{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
 .swarm-board{border-bottom:1px solid var(--border-light);background:var(--bg);padding:0 24px}
 .swarm-board summary{cursor:pointer;font-size:12px;font-weight:650;color:var(--text-secondary);padding:8px 0;list-style:none}
@@ -935,7 +953,7 @@ html,body{height:100%;overflow:hidden}
 .board-entry{display:flex;gap:10px;font-size:12px;line-height:1.5;padding:4px 0;border-top:1px solid var(--border-light);min-width:0}
 .board-kind{flex:none;width:86px;font-weight:650;color:var(--text)}.board-kind.dead_end{color:var(--red)}.board-kind.assumption{color:var(--amber)}.board-kind.decision{color:var(--green)}
 .task-row{display:flex;gap:10px;align-items:baseline;font-size:12px;line-height:1.5;padding:4px 0;border-top:1px solid var(--border-light);min-width:0}
-.task-status{flex:none;width:118px;font-weight:650;color:var(--text-muted)}.task-status.working,.task-status.checking{color:var(--amber)}.task-status.done{color:var(--green)}.task-status.failed{color:var(--red)}
+.task-status{flex:none;width:118px;font-weight:650;color:var(--text-muted)}.task-status.working,.task-status.checking{color:var(--amber)}.task-status.done{color:var(--green)}.task-status.failed{color:var(--red)}.task-status[title]{cursor:help;text-decoration:underline dotted;text-underline-offset:3px}
 .task-id{flex:none;font-weight:650;color:var(--text)}.task-meta{flex:none;color:var(--text-muted)}.task-goal{color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .board-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;color:var(--text-secondary)}.board-author{color:var(--text-muted)}
 .run-views{display:flex;gap:20px;padding:0 24px;border-bottom:1px solid var(--border-light)}
@@ -1030,6 +1048,21 @@ function addLog(time,label,detail){
   $('empty').style.display='none';const row=document.createElement('div');row.className='feed-log';
   row.innerHTML='<span class="log-time">'+escapeHtml(clock(time))+'</span><span class="log-label">'+escapeHtml(label)+'</span><span class="log-detail">'+escapeHtml(detail)+'</span>';
   $('feed-inner').appendChild(row);scrollDown();
+}
+// A tool's answer as a person reads it: what happened in one line, the
+// pages it found, a short preview; the raw answer stays one click away.
+const TOOL_NAMES={web_search:'searched the web',fetch_url:'opened a page',read_file:'read a file',write_file:'wrote a file',
+  list_files:'looked at files',run_python:'ran code',run_artifact:'ran the result',read_observation:'re-read a result',
+  read_task_result:'read a task result',read_board_source:'read a board source',board_post:'posted to the board'};
+function addToolLog(e,agent){
+  const v=e.view;$('empty').style.display='none';const row=document.createElement('div');row.className='feed-log tool-log';
+  let html='<span class="log-time">'+escapeHtml(clock(e.time))+'</span><span class="log-label">'+escapeHtml(agent+' · '+(TOOL_NAMES[e.tool]||e.tool||'result'))+'</span><div class="log-detail">'
+    +'<div class="tool-summary'+(v.failed?' failed':'')+'">'+escapeHtml(v.summary||'')+'</div>';
+  if(v.links?.length)html+='<ol class="tool-links">'+v.links.map(l=>'<li><a href="'+escapeHtml(l.url)+'" target="_blank" rel="noopener noreferrer" title="'+escapeHtml(l.url)+'">'+escapeHtml(l.title||l.url)+'</a>'
+    +(l.host?'<span class="tool-host">'+escapeHtml(l.host)+'</span>':'')+(l.note?'<div class="tool-note">'+escapeHtml(l.note)+'</div>':'')+'</li>').join('')+'</ol>';
+  if(v.preview)html+='<div class="tool-preview">'+escapeHtml(v.preview)+'</div>';
+  if(e.observation)html+='<details class="tool-raw"><summary>Raw answer</summary><pre>'+escapeHtml(e.observation)+'</pre></details>';
+  row.innerHTML=html+'</div>';$('feed-inner').appendChild(row);scrollDown();
 }
 // Sessions are <run>:t|v|q:<task>:<attempt>[...]: the agent doing a task,
 // its independent checker (#2 = second checker), a quorum voter.
@@ -1138,7 +1171,8 @@ function taskState(t){
   if(t.status==='needed')return t.attempts?['queued','retry queued']:['queued','queued'];
   if(t.status==='waiting')return ['queued','waits for subtasks'];
   if(t.status==='done')return ['done',t.verified?'accepted ✓':'done'];
-  if(t.status==='partial')return ['failed',t.assessment==='verification_unavailable'?'not verified':'not accepted'];
+  if(t.status==='partial')return t.assessment==='time_limit'?['stopped',/steps are used up/.test(t.why||'')?'out of steps':'out of time']:
+    t.assessment==='verification_unavailable'?['stopped','not verified']:t.assessment==='rejected'?['failed','rejected']:['failed','not accepted'];
   if(t.status==='blocked')return ['failed','blocked'];
   if(t.status==='dead_end')return ['failed','dead end'];
   return ['queued',t.status||''];
@@ -1147,7 +1181,7 @@ function renderTasks(tasks){const panel=$('tasks-panel');if(!tasks||!tasks.lengt
   panel.hidden=false;const states=tasks.map(taskState);
   const n=k=>states.filter(s=>s[0]===k).length;
   $('tasks-count').textContent='· '+n('working')+' working · '+n('checking')+' checking · '+tasks.filter(t=>t.status==='done').length+'/'+tasks.length+' done';
-  $('tasks-list').innerHTML=tasks.map((t,i)=>'<div class="task-row" style="padding-left:'+(Math.min(t.depth||0,4)*16)+'px"><span class="task-status '+states[i][0]+'">'+escapeHtml(states[i][1])+'</span><span class="task-id">'+escapeHtml(t.id)+'</span><span class="task-meta">'+escapeHtml([t.kind,t.attempts>1?'attempt '+t.attempts:'',t.model||'',t.depends_on?.length?'after '+t.depends_on.join(', '):''].filter(Boolean).join(' · '))+'</span><span class="task-goal" title="'+escapeHtml(t.goal)+'">'+escapeHtml(t.goal)+'</span></div>').join('')}
+  $('tasks-list').innerHTML=tasks.map((t,i)=>'<div class="task-row" style="padding-left:'+(Math.min(t.depth||0,4)*16)+'px"><span class="task-status '+states[i][0]+'"'+(t.why?' title="'+escapeHtml(t.why)+'"':'')+'>'+escapeHtml(states[i][1])+'</span><span class="task-id">'+escapeHtml(t.id)+'</span><span class="task-meta">'+escapeHtml([t.kind,t.attempts>1?'attempt '+t.attempts:'',t.model||'',t.depends_on?.length?'after '+t.depends_on.join(', '):''].filter(Boolean).join(' · '))+'</span><span class="task-goal" title="'+escapeHtml(t.goal)+'">'+escapeHtml(t.goal)+'</span></div>').join('')}
 function eventView(e){
   const kind=e.event||'';const task=e.task||e.role||'';
   if(kind==='user_task')return addBubble('You',e.text,'user');
@@ -1156,7 +1190,7 @@ function eventView(e){
   if(kind==='progress_assessment')return addBubble('Progress agent · '+e.action,e.reason+(e.guidance?'\n'+e.guidance:''),'monitor');
   if(kind==='task_done')return addLog(e.time,'Finished · '+agentKey(task),e.role||'');
   if(kind==='tool_started')return addLog(e.time,agentKey(task)+' · '+e.tool, e.arguments?.path||e.arguments?.code?.slice(0,100)||'');
-  if(kind==='tool_finished')return addLog(e.time,agentKey(task)+' · result',e.observation||'');
+  if(kind==='tool_finished')return e.view?addToolLog(e,agentKey(task)):addLog(e.time,agentKey(task)+' · result',e.observation||'');
   if(kind==='llm_request')return addLog(e.time,'Request · '+agentOf(e),'waiting for the model…');
   if(kind==='llm_response')return addLog(e.time,'Response · '+agentOf(e),(e.router?.provider||'')+' / '+(e.router?.model||'')+secs(e)+ladder(e));
   if(kind==='llm_error')return addLog(e.time,'Error · '+agentOf(e),(e.status?e.status+' · ':'')+(e.error||'')+secs(e)+ladder(e));
@@ -1250,14 +1284,14 @@ $('send-button').onclick=send;$('message').addEventListener('keydown',e=>{if(e.k
 $('pause-button').onclick=()=>control('pause');$('resume-button').onclick=()=>control('resume');$('interrupt-button').onclick=()=>control('interrupt');
 function startNew(){runId='';newRunMode=true;localStorage.removeItem('waypost-swarm-run');$('run-select').value='';resetFeed();$('run-status').innerHTML='<span class="status-dot"></span><span>Ready for a task</span>';currentStatus='';for(const id of ['pause-button','resume-button','interrupt-button','delete-button'])$(id).disabled=true;$('message').focus()}
 $('new-button').onclick=startNew;
-// Clear, like the chat's: the running task is stopped, the screen starts
-// over. The run itself stays in the list with its artifacts.
-async function clearRun(){if(runId&&currentStatus==='running'){try{await api('/v1/swarm/runs/'+runId+'/interrupt',{method:'POST'})}catch(err){}}$('message').value='';showError('');startNew()}
 async function deleteRun(){if(!runId)return;const title=$('run-select').selectedOptions[0]?.text||'this task';
   if(!confirm('Delete "'+title+'"? The task, its history and its files will be removed.'))return;
   try{await api('/v1/swarm/runs/'+runId,{method:'DELETE'});startNew();await refreshRuns()}catch(err){showError(err.message)}}
 $('delete-button').onclick=deleteRun;
-document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();clearRun()}});
+// ⌘K is the New button: a new task, the running one goes on (it stays in
+// the list). It used to stop the running task too — one keystroke, no
+// undo, and not what the button it names does.
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();startNew()}});
 $('run-select').onchange=e=>{runId=e.target.value;newRunMode=!runId;if(runId)localStorage.setItem('waypost-swarm-run',runId);else localStorage.removeItem('waypost-swarm-run');resetFeed();poll()};
 refreshRuns().then(poll).catch(err=>showError(err.message));setInterval(poll,1500);setInterval(()=>refreshRuns().catch(()=>{}),12000);
 </script></body></html>"""
@@ -1292,8 +1326,6 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
     toolbar = f"""
 <div class="page-toolbar" id="dashboard-toolbar">
   <div class="toolbar-group">
-    <span class="tool-pill">Requests <b>{total_reqs:,}</b></span>
-    <span class="tool-pill">Escalation rate <b>{esc_rate:.1f}%</b></span>
     {coverage_alert}
   </div>
   <div class="toolbar-group">
@@ -1323,13 +1355,13 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
         <span style="color:var(--text-muted)">→</span>
         <b>CLOUD</b> <span class="mono">{cloud_cnt}</span>
         <span style="color:var(--text-muted)">→</span>
-        <b>ESCALATED</b> <span class="mono" style="color:var(--amber)">{esc_cnt}</span>
+        <b>ESCALATED</b> <span class="mono">{esc_cnt}</span>
         <span style="color:var(--text-muted)">→</span>
-        <b>FAILED</b> <span class="mono" style="color:var(--red)">{fail_cnt}</span>
+        <b>FAILED</b> <span class="mono">{fail_cnt}</span>
       </div>
       <div style="text-align:right;border-left:1px solid var(--border);padding-left:24px;">
         <div style="font-size:11px;text-transform:uppercase;color:var(--text-secondary);font-weight:600;">Local Hit Rate</div>
-        <div style="font-size:24px;font-weight:800;color:var(--green);">{local_hit_rate:.0f}%</div>
+        <div style="font-size:24px;font-weight:800;">{local_hit_rate:.0f}%</div>
       </div>
     </div>
     """
@@ -1461,7 +1493,7 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
           <td>{thk}</td>
           <td class="mono">{primary}</td>
           <td class="mono">{esc}</td>
-          <td class="mono" style="color:var(--green)">{success:.0f}%</td>
+          <td class="mono">{success:.0f}%</td>
           <td class="mono">{p50}ms</td>
           <td class="mono">{p95}ms</td>
           <td class="mono">{tokens:,}</td>
@@ -1519,20 +1551,77 @@ def render_dashboard_html(data: dict[str, Any]) -> str:
     </div>
     """
 
+    # The four numbers worth a glance; everything above goes under
+    # "More details". A page of a dozen equal blocks answered nothing at
+    # a glance.
+    spend = data.get("spend_today") or {}
+    usd = float(spend.get("usd") or 0.0)
+    unpriced = int(spend.get("unpriced_requests") or 0)
+    spend_note = (f"{spend.get('paid_requests', 0)} paid answers"
+                  + (f" · {unpriced} without a price" if unpriced else ""))
+    hero_cells = [
+        ("Requests", f"{total_reqs:,}", "last 24 hours", ""),
+        ("Spent today", f"${usd:.2f}" + ("+" if unpriced else ""), spend_note,
+         "warn" if usd >= 1 else ""),
+        ("Typical answer time", _lat(cld_p50, cld_n), "half of cloud answers are faster", ""),
+        ("Retried on a stronger model", f"{esc_rate:.0f}%", "the first answer failed its check",
+         "warn" if esc_rate >= 25 else ""),
+    ]
+    hero = '<div class="dash-hero">' + "".join(
+        f'<div class="dash-num{" " + tone if tone else ""}"><div class="dash-label">{html.escape(label)}</div>'
+        f'<div class="dash-value">{html.escape(value)}</div><div class="dash-note">{html.escape(note)}</div></div>'
+        for label, value, note, tone in hero_cells) + "</div>"
+
+    simple_rows = "".join(
+        f"""<tr><td>{html.escape(m.get("model", "—"))}</td>
+          <td class="mono">{m.get("primary_calls", 0):,}</td>
+          <td class="mono{' dash-warn' if m.get('primary_calls') and m.get('success_rate_pct', 100) < 90 else ''}">{m.get("success_rate_pct", 100.0):.0f}%</td>
+          <td class="mono">{_lat(m.get("p50_ms", 0), 1 if m.get("p50_ms") else 0)}</td></tr>"""
+        for m in top_models[:5])
+    simple_models = f"""
+    <div class="card">
+      <div class="section-title" style="margin:0 0 10px">Busiest models · 24 h</div>
+      <table class="data-table">
+        <thead><tr><th>Model</th><th>Requests</th><th>Answered well</th><th>Typical time</th></tr></thead>
+        <tbody>{simple_rows or '<tr><td colspan="4" style="color:var(--text-muted)">No answers yet.</td></tr>'}</tbody>
+      </table>
+    </div>"""
+
+    details_block = f"""
+    <details class="accordion-card">
+      <summary>
+        <span>More details: request flow, latency, retry reasons, all model columns, recent requests</span>
+        <span class="accordion-arrow">▼</span>
+      </summary>
+      <div class="accordion-content">
+        {funnel_block}
+        {lat_esc_block}
+        {models_block}
+        {traces_block}
+      </div>
+    </details>"""
+
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>Waypost — Dashboard</title>
 <link rel=icon href="{FAVICON}">
-<style>{theme_css()}</style>
+<style>{theme_css()}
+.dash-hero {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }}
+.dash-num {{ background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px 20px; }}
+.dash-label {{ font-size: 12px; color: var(--text-secondary); }}
+.dash-value {{ font-size: 34px; font-weight: 700; line-height: 1.15; margin: 6px 0 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }}
+.dash-note {{ font-size: 11px; color: var(--text-muted); }}
+.dash-num.warn .dash-value, .dash-warn {{ color: var(--amber); }}
+@media (max-width: 900px) {{ .dash-hero {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+</style>
 </head>
 <body>
 {nav_header('dashboard')}
 {toolbar}
 <div class="page-container" id="dashboard-container">
-  {funnel_block}
-  {lat_esc_block}
-  {models_block}
-  {traces_block}
+  {hero}
+  {simple_models}
+  {details_block}
   {quota_table}
 </div>
 <script>
@@ -1995,7 +2084,7 @@ html, body {
 .ov-bars { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
 .ov-bar { display: grid; grid-template-columns: 70px 1fr 54px; align-items: center; gap: 8px; font-size: 11.5px; }
 .ov-bar .track { display: block; height: 5px; background: var(--bg-subtle); border-radius: 3px; overflow: hidden; }
-.ov-bar .fill { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+.ov-bar .fill { display: block; height: 100%; background: var(--text-muted); border-radius: 3px; }
 .ov-bar .fill.warn { background: var(--amber); }
 .ov-bar .fill.bad { background: var(--red); }
 .ov-bar .n { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
@@ -2069,10 +2158,8 @@ html, body {
   font-weight: 600;
   line-height: 17px;
 }
-.tag.free { background: var(--green-bg); color: var(--green); }
-.tag.local { background: var(--blue-bg); color: var(--blue); }
-.tag.coupon { background: var(--violet-bg); color: var(--violet); }
-.tag.subscription { background: var(--violet-bg); color: var(--violet); }
+.tag.free, .tag.local, .tag.coupon, .tag.subscription { background: var(--bg-subtle); color: var(--text-secondary); }
+/* Real money is the one billing worth colour. */
 .tag.paid { background: var(--amber-bg); color: var(--amber); }
 .tag.warn { background: var(--amber-bg); color: var(--amber); }
 .tag.muted { background: var(--bg-subtle); color: var(--text-secondary); }
@@ -2085,6 +2172,22 @@ html, body {
   padding: 0;
 }
 .route-toggle:hover { text-decoration: underline; }
+.rate { display: inline-flex; gap: 2px; margin-left: auto; }
+.rate-btn {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0 4px;
+  opacity: .55;
+  filter: grayscale(1);
+}
+.rate-btn:hover:not(:disabled) { opacity: 1; filter: none; border-color: var(--border); }
+.rate-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; opacity: 1; }
+.rate-btn.chosen { opacity: 1; filter: none; border-color: var(--border); background: var(--bg-subtle); }
+.rate-btn:disabled:not(.chosen) { opacity: .25; cursor: default; }
 .ladder {
   margin-top: 8px;
   border: 1px solid var(--border-light);
@@ -2105,7 +2208,7 @@ html, body {
 .ladder-row .k { font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ladder-row .why { color: var(--text-secondary); }
 .ladder-row .ms { text-align: right; color: var(--text-muted); }
-.ladder-row .mark.ok { color: var(--green); }
+.ladder-row .mark.ok { color: var(--text-muted); }
 .ladder-row .mark.no { color: var(--red); }
 .search-row { grid-template-columns: 18px minmax(0, 1fr) auto 52px; }
 .search-row .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3011,9 +3114,49 @@ function routeHtml(meta, usage, failed) {
         (src ? '<div class="search-src">' + src + '</div>' : '') + '</div>';
     }).join('') + '</div>';
   }
-  return '<div class="route">' + bits.join('<span class="sep">·</span>') + '</div>' + ladder + searchPanel;
+  return '<div class="route">' + bits.join('<span class="sep">·</span>') + rateHtml(meta, failed) + '</div>' + ladder + searchPanel;
+}
+// A rating goes to /v1/feedback and the router's bandit learns from it:
+// the strongest signal it gets, and the one it had no way to receive.
+const RATED_KEY = 'waypost-rated';
+function ratedMap() {
+  try { return JSON.parse(sessionStorage.getItem(RATED_KEY) || '{}') || {}; } catch (err) { return {}; }
+}
+function rateHtml(meta, failed) {
+  if (failed || !meta || !meta.model || !meta.provider || !meta.request_id) return '';
+  const done = ratedMap()[meta.request_id] || '';
+  const attrs = ' data-req="' + escapeHtml(meta.request_id) + '" data-off="' + escapeHtml(meta.provider + '/' + meta.model) +
+    '" data-cls="' + escapeHtml(meta.task_class || '') + '"';
+  const btn = (rating, mark, label) => '<button class="rate-btn' + (done === rating ? ' chosen' : '') + '" type="button" data-rating="' +
+    rating + '"' + attrs + ' aria-label="' + label + '" aria-pressed="' + (done === rating) + '" title="' + label + '"' +
+    (done ? ' disabled' : '') + '>' + mark + '</button>';
+  return '<span class="rate">' + btn('good', '👍', 'Good answer: the router will prefer this model for such tasks') +
+    btn('bad', '👎', 'Bad answer: the router will prefer other models for such tasks') + '</span>';
+}
+async function rateAnswer(b) {
+  const box = b.closest('.rate');
+  const buttons = box.querySelectorAll('.rate-btn');
+  buttons.forEach(x => { x.disabled = true; });
+  try {
+    const res = await fetch('/v1/feedback', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id: b.dataset.req, offering: b.dataset.off,
+                             task_class: b.dataset.cls || undefined, rating: b.dataset.rating })
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    b.classList.add('chosen');
+    b.setAttribute('aria-pressed', 'true');
+    const map = ratedMap();
+    map[b.dataset.req] = b.dataset.rating;
+    try { sessionStorage.setItem(RATED_KEY, JSON.stringify(map)); } catch (err) {}
+  } catch (err) {
+    buttons.forEach(x => { x.disabled = false; });
+    b.title = 'Rating was not saved: ' + err.message;
+  }
 }
 messagesList.addEventListener('click', e => {
+  const r = e.target.closest('.rate-btn');
+  if (r) { if (!r.disabled) rateAnswer(r); return; }
   const t = e.target.closest('.route-toggle');
   if (!t) return;
   const lad = t.closest('.bubble-meta').querySelector('.' + (t.dataset.panel || 'ladder'));

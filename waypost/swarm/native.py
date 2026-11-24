@@ -40,11 +40,12 @@ _WORKSPACE = {
                    {"query": _STR, "freshness": _FRESHNESS,
                     "window": {"type": "string", "enum": ["day", "week", "month", "year"]},
                     "refresh": _BOOL}, ["query"]),
-    "fetch_url": ("Read a public web page as text (20000 chars from offset).",
-                  {"url": _STR, "offset": _INT, "freshness": _FRESHNESS, "refresh": _BOOL}, ["url"]),
+    "fetch_url": ("Open a public web page or PDF. It is stored whole and shown as numbered spans "
+                  "(paragraphs, table cells with their headers); read_observation pages through it.",
+                  {"url": _STR, "freshness": _FRESHNESS}, ["url"]),
 }
 _ENGINE = {
-    "read_observation": ("Read an earlier observation of yours again, from offset.",
+    "read_observation": ("Read an earlier observation of yours again; for a document, offset is the span to start from.",
                          {"observation_id": _STR, "offset": _INT}, ["observation_id"]),
     "read_task_result": ("Read the full result of another task on the board, from offset.",
                          {"task_id": _STR, "offset": _INT}, ["task_id"]),
@@ -59,6 +60,7 @@ _ENGINE = {
                    "dead end. Pass entry_id to comment or attach another proof.", {"kind": {"type": "string",
                                           "enum": ["fact", "decision", "assumption", "dead_end"]},
                                  "text": _STR, "entry_id": _INT, "to_task": _STR, "resolved": {"type": "boolean"},
+                                 "span_ids": {"type": "array", "items": _STR},
                                  "observation_id": _STR, "excerpt": _STR}, ["kind", "text"]),
     "read_board_source": ("Read a saved passage or test result. Optional source_index starts at zero; version selects a revision.",
                           {"entry_id": _INT, "version": _INT, "source_index": _INT}, ["entry_id"]),
@@ -67,7 +69,8 @@ _CLAIMS = {"type": "array", "items": {"type": "object", "properties": {
     "claim": _STR, "entry_id": _INT, "verdict": {"enum": ["confirmed", "disputed"]},
     "reason": _STR, "depends_on_entries": {"type": "array", "items": {"type": "integer"}},
     "evidence": {"type": "array", "items": {"type": "object", "properties": {
-        "observation_id": _STR, "excerpt": _STR}, "required": ["observation_id", "excerpt"]}}},
+        "span_ids": {"type": "array", "items": _STR},
+        "observation_id": _STR, "excerpt": _STR}}}},
     "required": ["claim", "evidence"]}}
 _WORK_KINDS = ["build", "research", "analyze", "write", "decide", "check"]
 _TERMINAL = {

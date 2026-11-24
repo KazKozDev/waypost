@@ -60,11 +60,11 @@ def publish(board, task, revision, author, text, attachments, *, entry_id=None, 
 def review_sources(decision, available, root):
     attachments = []
     for ref in decision["evidence"]:
-        tool, page = available.get(ref["observation_id"], (None, {}))
-        if tool == "fetch_url" and ref["excerpt"] in (page.get("url"), page.get("requested_url")):
+        tool, page = available.get(ref.get("observation_id"), (None, {}))
+        if tool == "fetch_url" and ref.get("excerpt") in (page.get("url"), page.get("requested_url")):
             continue  # URL metadata alone cannot anchor a decision
         try:
-            attachments.append(board_attachment(available, ref["observation_id"], ref["excerpt"], root))
+            attachments.append(board_attachment(available, ref, root))
         except ValueError:
             return []
     return attachments
@@ -73,9 +73,12 @@ def review_sources(decision, available, root):
 def _matches(entry, decision):
     if decision.get("entry_id"):
         return decision["entry_id"] == entry["id"] and decision["claim"] == entry["text"]
-    # A legacy checker may paraphrase the claim while quoting its exact text.
+    # A checker may paraphrase the claim while citing exactly its passage:
+    # the same spans, or (run output, old records) its exact text.
+    cited = {tuple(sorted(s.get("span_ids") or [])) for s in sources(entry)} - {()}
     return decision["claim"] == entry["text"] or any(
-        r["excerpt"].split() == entry["text"].split() for r in decision["evidence"])
+        (r.get("excerpt") or "").split() == entry["text"].split()
+        or (r.get("span_ids") and tuple(sorted(r["span_ids"])) in cited) for r in decision["evidence"])
 
 
 def _covers_entry(entry, attachments, kind, files):
@@ -130,6 +133,14 @@ def retained_record(record, confirmed, records):
         decision = receipt["decision"]
         refs = []
         for ref in decision["evidence"]:
+            if ref.get("span_ids"):
+                # Spans need only the document to count as opened here.
+                doc = str(ref["span_ids"][0]).partition(":")[0]
+                unique = f"prior:{entry['id']}:{doc}"
+                history.extend([{"action": {"tool": "fetch_url"}}, {"observation_id": unique, "observation": json.dumps(
+                    {"doc_id": doc, "status": 200, "spans": []})}])
+                refs.append(ref)
+                continue
             obs = ref["observation_id"]
             if obs not in available:
                 continue

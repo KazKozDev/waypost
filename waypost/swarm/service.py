@@ -19,6 +19,112 @@ from .store import RunStore
 RUN_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
+def _host(url: str) -> str:
+    match = re.match(r"^[a-z]+://(?:www\.)?([^/?#]+)", str(url), re.I)
+    return match.group(1) if match else str(url)
+
+
+def _clip(text, limit: int) -> str:
+    text = re.sub(r"<[^>]+>", "", str(text or "")).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def tool_view(tool: str, raw: str) -> dict:
+    """What a tool returned, as a person reads it: one line, the links or a
+    short preview. The raw text stays beside it; this is built from the whole
+    observation, before the feed cuts it to 1500 characters."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {"summary": _clip(raw, 300)}
+    if not isinstance(data, dict):
+        return {"summary": _clip(raw, 300)}
+    if data.get("error") and tool != "fetch_url":
+        return {"summary": "Error: " + _clip(data["error"], 300), "failed": True}
+    view: dict = {}
+    if tool == "web_search":
+        results = [r for r in data.get("results") or [] if isinstance(r, dict)]
+        query = data.get("query", "")
+        view["summary"] = (f"{len(results)} result{'s' if len(results) != 1 else ''} for “{query}”" if results
+                           else f"Nothing found for “{query}”")
+        if data.get("cache_hit"):
+            view["summary"] += " · from cache"
+        view["links"] = [{"title": _clip(r.get("title") or r.get("url"), 140), "url": r.get("url", ""),
+                          "host": _host(r.get("url", "")), "note": _clip(r.get("snippet"), 160)}
+                         for r in results[:5]]
+        view["failed"] = not results
+    elif tool == "fetch_url":
+        url = data.get("url") or data.get("requested_url") or ""
+        view["links"] = [{"title": _host(url), "url": url, "host": ""}] if url else []
+        if data.get("error"):
+            view.update(summary=f"Page did not open: HTTP {data.get('status', '?')}", failed=True)
+        elif data.get("note"):
+            view["summary"] = _clip(data["note"], 200)
+        else:
+            total = int(data.get("total_chars") or 0)
+            date = (data.get("published_at") or data.get("modified_at") or "")[:10]
+            view["summary"] = f"Read the page · {total:,} characters".replace(",", " ") + (
+                f" · published {date}" if date else "")
+            view["preview"] = _clip(data.get("content"), 300)
+    elif tool in ("read_file", "read_observation", "read_task_result", "read_board_source"):
+        content = str(data.get("content", ""))
+        total = int(data.get("total_chars") or len(content))
+        view["summary"] = f"Read {total:,} characters".replace(",", " ")
+        view["preview"] = _clip(content, 300)
+    elif tool == "write_file" and data.get("written"):
+        view["summary"] = "Saved " + str(data["written"])
+        if data.get("note"):
+            view["preview"] = _clip(data["note"], 300)
+    elif tool == "list_files" and "entries" in data:
+        entries = data.get("entries") or []
+        view["summary"] = f"{data.get('directory', '.')} · {len(entries)} item{'s' if len(entries) != 1 else ''}"
+        names = [str(e).rstrip("/").rsplit("/", 1)[-1] + ("/" if str(e).endswith("/") else "") for e in entries]
+        view["preview"] = ", ".join(names[:20]) + (" …" if len(names) > 20 else "")
+    elif tool in ("run_python", "run_artifact") and "exit_code" in data:
+        output = str(data.get("output", "")).strip()
+        if data.get("timed_out"):
+            view.update(summary="Timed out", failed=True)
+        elif data.get("exit_code") == 0:
+            view["summary"] = "Ran successfully" + (" · tests passed" if "ARTIFACT_EXECUTION_OK" in output else "")
+        else:
+            view.update(summary=f"Failed · exit code {data.get('exit_code')}", failed=True)
+        tail = output.replace("ARTIFACT_EXECUTION_OK", "").strip()
+        view["preview"] = ("…" + tail[-400:]) if len(tail) > 400 else tail
+        if data.get("hint"):
+            view["preview"] = (view["preview"] + "\n" if view["preview"] else "") + _clip(data["hint"], 300)
+    elif tool == "board_post" and "posted" in data:
+        view["summary"] = "Shared on the board" if data.get("posted") else "Not shared on the board"
+    else:
+        scalars = [f"{k}: {_clip(v, 80)}" for k, v in data.items() if isinstance(v, (str, int, float, bool))]
+        view["summary"] = " · ".join(scalars[:4]) or _clip(raw, 300)
+    return {k: v for k, v in view.items() if v not in ("", [], None, False)}
+
+
+def _end_reason(task: dict) -> str:
+    """Why a task stopped without an accepted result, in a sentence: the
+    board said "not accepted" for running out of time as well as for a
+    checker's rejection."""
+    if task.get("status") not in ("partial", "blocked", "dead_end"):
+        return ""
+    result = str(task.get("result") or "")
+    assessment = task.get("assessment")
+    if assessment == "time_limit":
+        match = re.match(r"Not finished \((.*?)\)\.", result)
+        reason = match.group(1) if match else "its time limit was reached"
+        # Older runs blamed the model: the check only ran before a model call.
+        reason = reason.replace("its time ran out while waiting for a model", "its time limit was reached")
+        return reason[:1].upper() + reason[1:] + (
+            "; part of the answer was found, not confirmed" if "What was found" in result else "; nothing was found")
+    if assessment == "rejected":
+        problems = task.get("last_problems") or result.split("Not confirmed by verification:\n", 1)[1:]
+        return "The checker rejected it: " + _clip(problems[0] if problems else "", 300)
+    if assessment == "verification_unavailable":
+        return "No checker could be reached, so the result was not verified"
+    if task.get("status") == "blocked":
+        return "Every task it depended on failed"
+    return _clip(result, 300)
+
+
 class SwarmService:
     def __init__(self, root: Path, base_url: str):
         self.root = root.resolve()
@@ -128,6 +234,7 @@ class SwarmService:
                          "attempts": task.get("attempts", 0), "depth": task.get("depth", 0),
                          "parent": task.get("parent"), "depends_on": task.get("depends_on", []),
                          "verified": bool(task.get("verified")), "assessment": task.get("assessment"),
+                         "why": _end_reason(task),
                          "model": (records.get(key) or {}).get("model_key")})
         return view[-60:]
 
@@ -163,6 +270,7 @@ class SwarmService:
                         item["board_result"] = {k: result[k] for k in
                             ("entry_id", "task_id", "posted", "author", "target_author", "version", "status") if k in result}
                         item["board_result"]["content"] = str(result.get("content", ""))[:2000]
+                item["view"] = tool_view(str(item.get("tool", "")), raw)
                 item["observation"] = raw[:1500]
             if item.get("event") == "invalid_output":
                 item.pop("output", None)

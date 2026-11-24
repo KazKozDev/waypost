@@ -35,7 +35,10 @@ def observations(record: dict) -> dict:
             if not isinstance(data, dict) or data.get("error"):
                 continue
             tool = action.get("tool")
-            if tool == "read_board_source":
+            if data.get("doc_id") and isinstance(data.get("spans"), list):
+                # A stored document, however it was read (fetched, paged, re-read).
+                tool = "fetch_url"
+            elif tool == "read_board_source":
                 # Only the engine serves this tool, from the saved board attachment.
                 tool = "saved_test" if data.get("artifact_hashes") else "fetch_url"
             elif tool == "read_observation":
@@ -98,8 +101,52 @@ def run_passage(output: str, excerpt: str) -> str | None:
     return output[start:end] if start is not None else None
 
 
-def board_attachment(available: dict, observation_id: str, excerpt: str, root: Path) -> dict:
+class NumberNotInSpan(ValueError):
+    """A claim's number is not a token of the spans it cites."""
+
+
+def opened_documents(available: dict) -> set[str]:
+    return {data.get("doc_id") for tool, data in available.values()
+            if tool == "fetch_url" and data.get("doc_id")}
+
+
+def span_attachment(available: dict, ref: dict, root: Path, claim: str | None = None) -> dict:
+    """Evidence that names spans of a stored document: the code copies their
+    text, so a quote cannot be paraphrased or credited to the wrong window."""
+    from .documents import DocumentStore, numbers_in, span_text
+
+    ids = ref.get("span_ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 12 or not all(isinstance(i, str) for i in ids):
+        raise ValueError("Cite 1–12 span_ids of a document you opened")
+    store = DocumentStore(root)
+    found = [store.span(i) for i in ids]
+    if any(f is None for f in found):
+        raise ValueError("Unknown span_id: copy span ids exactly as the document lists them")
+    if len({doc["doc_id"] for doc, _ in found}) != 1:
+        raise ValueError("One piece of evidence cites spans of one document")
+    doc = found[0][0]
+    if doc["doc_id"] not in opened_documents(available) or doc.get("status") != 200:
+        raise ValueError("Cite spans of a document you opened successfully")
+    spans = [span for _, span in found]
+    if claim is not None:
+        cited = {n["value"] for s in spans for n in s.get("numbers", [])}
+        missing = [n["raw"] for n in numbers_in(claim) if n["value"] not in cited]
+        if missing:
+            raise NumberNotInSpan(f"Numbers {', '.join(missing[:5])} of the claim are not in the cited spans")
+    saved = {k: doc[k] for k in ("url", "requested_url", "status", "fetched_at", "published_at",
+                                 "date_conflict", "content_hash", "doc_id") if k in doc}
+    return {**saved, "span_ids": list(ids), "content": "\n".join(span_text(s) for s in spans)}
+
+
+def board_attachment(available: dict, ref: dict, root: Path, claim: str | None = None) -> dict:
+    """A source for the board: spans of a stored document, or the exact
+    output of a successful run of the current artifact."""
+    if ref.get("span_ids"):
+        return span_attachment(available, ref, root, claim)
+    observation_id, excerpt = ref.get("observation_id"), ref.get("excerpt")
     tool, data = available.get(observation_id, (None, {}))
+    if tool == "fetch_url" and data.get("doc_id"):
+        raise ValueError("For a web page cite span_ids; the code copies their text")
     if tool != "run_artifact":
         return source_attachment(available, observation_id, excerpt)
     hashes = data.get("artifact_hashes")
@@ -113,9 +160,11 @@ def board_attachment(available: dict, observation_id: str, excerpt: str, root: P
             "observation_id": observation_id}
 
 
-def quoted_source_claims(answer: str, available: dict) -> list[dict]:
+def quoted_source_claims(answer: str, available: dict, root: Path | None = None) -> list[dict]:
     """Attach verbatim quotes in ordinary final answers, including saved runs
     from before agents could supply structured references on finish."""
+    from .documents import DocumentStore
+
     cited = cited_urls(answer)
     claims = []
     for match in re.finditer(r'«([^»]+)»|“([^”]+)”|"([^"]+)"', answer):
@@ -123,15 +172,33 @@ def quoted_source_claims(answer: str, available: dict) -> list[dict]:
         if len(quote) > 2000 or not quote.strip():
             continue
         for obs_id, (tool, page) in available.items():
-            if (tool == "fetch_url" and page.get("status") == 200
-                    and cited.intersection((page.get("url"), page.get("requested_url")))
-                    and source_passage(page.get("content", ""), quote)):
+            if not (tool == "fetch_url" and page.get("status") == 200
+                    and cited.intersection((page.get("url"), page.get("requested_url")))):
+                continue
+            if page.get("doc_id") and root is not None:
+                doc = DocumentStore(root).get(page["doc_id"])
+                spans = [s["id"] for s in (doc or {}).get("spans", []) if source_passage(s["text"], quote)]
+                if spans:
+                    claims.append({"claim": quote, "evidence": [{"span_ids": spans[:1]}]})
+                    break
+            elif source_passage(page.get("content", ""), quote):
                 claims.append({"claim": quote, "evidence": [{"observation_id": obs_id, "excerpt": quote}]})
                 break
     return claims
 
 
-def research_findings(record: dict, answer: str, problems: list[str], *, goal: str) -> list[str]:
+def page_text(page: dict, root: Path | None) -> str:
+    """The whole text of an opened page: a stored document's spans, or an
+    old observation's content."""
+    if page.get("doc_id") and root is not None:
+        from .documents import DocumentStore, span_text
+        doc = DocumentStore(root).get(page["doc_id"])
+        return "\n".join(span_text(s) for s in (doc or {}).get("spans", []))
+    return page.get("content", "")
+
+
+def research_findings(record: dict, answer: str, problems: list[str], *, goal: str,
+                      root: Path | None = None) -> list[str]:
     """Return only actionable findings tied to the submitted text and an
     independently opened, cited page. Discard unsupported reviewer comments."""
     cited = cited_urls(answer)
@@ -157,7 +224,7 @@ def research_findings(record: dict, answer: str, problems: list[str], *, goal: s
         if not reason or not quote:
             continue
         if tool == "fetch_url" and page.get("status") == 200 and url:
-            passage = source_passage(page.get("content", ""), quote)
+            passage = source_passage(page_text(page, root), quote)
             if passage:
                 findings.append(f"{claim} — {url} — source says “{passage}”. {reason}")
     return findings
@@ -175,6 +242,18 @@ def evidence_errors(record: dict, kind: str, answer: str, root: Path,
         return ["No checked_claims linking conclusions to tool observations"]
     for claim in claims:
         for ref in claim.get("evidence", []):
+            if ref.get("span_ids"):
+                try:
+                    attached = span_attachment(available, ref, root)
+                except ValueError:
+                    errors.append("Evidence spans are not in a document opened successfully")
+                    continue
+                opened.update(filter(None, (attached.get("url"), attached.get("requested_url"))))
+                if attached.get("date_conflict"):
+                    errors.append("Source publication dates conflict; resolve them before acceptance")
+                if kind == "analyze":
+                    errors.append("Numerical claims require an independent successful calculation")
+                continue
             pair = available.get(ref.get("observation_id"))
             if not pair:
                 errors.append("Evidence references a missing or failed observation")
@@ -182,6 +261,9 @@ def evidence_errors(record: dict, kind: str, answer: str, root: Path,
             tool, data = pair
             text = ""
             excerpt = ref.get("excerpt", "")
+            if tool == "fetch_url" and data.get("doc_id"):
+                errors.append("For a web page cite span_ids; the code copies their text")
+                continue
             if tool == "fetch_url" and data.get("status") == 200 and data.get("content"):
                 text = data["content"]
                 urls = set(filter(None, (data.get("url"), data.get("requested_url"))))

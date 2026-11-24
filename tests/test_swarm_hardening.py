@@ -20,6 +20,18 @@ def claim(excerpt="42", obs="obs-1"):
     return {"claim": "The result is 42", "evidence": [{"observation_id": obs, "excerpt": excerpt}]}
 
 
+def span_of(content, needle):
+    """Evidence naming the span of a fetched text that holds needle."""
+    from waypost.swarm.documents import doc_id_of, segment_text
+    spans = segment_text(content)
+    index = next(i for i, s in enumerate(spans) if needle in s["text"])
+    return {"span_ids": [f"{doc_id_of(chr(10).join(s['text'] for s in spans))}:s{index}"]}
+
+
+def page_claim(content, needle, text="The result is 42"):
+    return {"claim": text, "evidence": [span_of(content, needle)]}
+
+
 def tool(name, **arguments):
     return {"kind": "tool", "tool": name, "arguments": arguments}
 
@@ -89,7 +101,8 @@ def test_research_acceptance_requires_matching_opened_source(tmp_path, monkeypat
         {"status": 200, "url": "https://example.org/source", "content": "The value is 42"}))
     _, _, state = execute(tmp_path, {
         "t:goal:1": [final("42 https://example.org/source", work_kind="research")],
-        "v:goal:1": [tool("fetch_url", url="https://example.org/source"), final("VERIFIED", checked_claims=[claim()])]})
+        "v:goal:1": [tool("fetch_url", url="https://example.org/source"),
+                     final("VERIFIED", checked_claims=[page_claim("The value is 42", "42")])]})
     assert state["status"] == "completed"
     assert state["tasks"]["goal"]["assessment"] == "accepted"
     assert state["kind_stats"]["swarm-research"]["llama"]["ok"] == 1
@@ -285,32 +298,36 @@ def test_fetch_metadata_and_expiration(tmp_path, monkeypatch):
     args={"url":"https://example.org/article","freshness":"live"}
     first=json.loads(t.execute("fetch_url",args))
     assert first["published_at"].startswith("2026-01") and first["modified_at"].startswith("2026-02")
-    assert first["fetched_at"] and first["content_hash"] and first["content"] == "42"
-    assert json.loads(t.execute("fetch_url",args))["cache_hit"]
+    assert first["fetched_at"] and first["content_hash"] and [s["text"] for s in first["spans"]] == ["42"]
+    # Within a run the stored document is the page: opening it again is no
+    # fetch, even after the web cache expired, and a model cannot force one.
+    assert json.loads(t.execute("fetch_url",args))["already_opened"]
     entry=next((tmp_path / ".web-cache").glob("*.json"))
     data=json.loads(entry.read_text()); data["expires_at"]=0; entry.write_text(json.dumps(data))
-    assert not json.loads(t.execute("fetch_url",args))["cache_hit"] and len(calls) == 2
+    assert json.loads(t.execute("fetch_url",{**args,"refresh":True}))["already_opened"] and len(calls) == 1
 
 
-def test_failed_refresh_cannot_resurrect_old_cache(tmp_path, monkeypatch):
-    codes=iter([200,503,503])
-    t=http_tools(tmp_path,monkeypatch,lambda req:httpx.Response(next(codes),text="42"))
-    args={"url":"https://example.org/article"}
-    assert json.loads(t.execute("fetch_url",args))["status"] == 200
-    assert json.loads(t.execute("fetch_url",{**args,"refresh":True}))["status"] == 503
-    assert json.loads(t.execute("fetch_url",args))["status"] == 503
+def test_a_page_that_failed_to_load_has_been_tried(tmp_path, monkeypatch):
+    calls=[]
+    def handler(req):
+        calls.append(req.url)
+        return httpx.Response(503 if len(calls) == 1 else 200, text="42")
+    t=http_tools(tmp_path,monkeypatch,handler)
+    assert json.loads(t.execute("fetch_url",{"url":"https://example.org/article"}))["status"] == 503
+    again=json.loads(t.execute("fetch_url",{"url":"https://example.org/article","freshness":"live"}))
+    assert again["status"] == 503 and again["already_tried"] and len(calls) == 1
 
 
 @pytest.mark.parametrize("control", ["no-store", "no-cache", "private", "max-age=0"])
 def test_origin_cache_restrictions(tmp_path, monkeypatch, control):
-    calls=[]
-    def handler(req):
-        calls.append(req.url)
-        return httpx.Response(200,text="42",headers={"cache-control":control})
-    t=http_tools(tmp_path,monkeypatch,handler)
-    for _ in range(2):
-        assert not json.loads(t.execute("fetch_url",{"url":"https://example.org/a"}))["cache_hit"]
-    assert len(calls) == 2
+    t=http_tools(tmp_path,monkeypatch,lambda req:httpx.Response(200,text="42",headers={"cache-control":control}))
+    assert not json.loads(t.execute("fetch_url",{"url":"https://example.org/a"}))["cache_hit"]
+    # The origin's restriction keeps the page out of the web cache that
+    # outlives the run; within the run its stored document is reused.
+    import time
+    assert all(json.loads(p.read_text())["expires_at"] <= time.time()
+               for p in (tmp_path / ".web-cache").glob("*.json"))
+    assert json.loads(t.execute("fetch_url",{"url":"https://example.org/a"}))["already_opened"]
 
 
 def test_successful_unrelated_python_is_not_a_build_check(tmp_path):
@@ -389,7 +406,7 @@ def test_compressed_page_is_decoded_only_once(tmp_path, monkeypatch):
         content=gzip.compress(b"<html><body>42</body></html>"),
         headers={"content-encoding":"gzip","content-type":"text/html"}))
     data=json.loads(t.execute("fetch_url",{"url":"https://example.org/source"}))
-    assert data["content"] == "42" and data["published_at"] is None
+    assert [s["text"] for s in data["spans"]] == ["42"] and data["published_at"] is None
     assert data["date_basis"] == "unknown" and data["fetched_at"]
 
 
@@ -467,18 +484,17 @@ def test_changing_a_claim_invalidates_only_the_dependent_conclusions():
 
 def test_agents_can_comment_and_read_multiple_passages_on_one_claim(tmp_path, monkeypatch):
     url = "https://example.org/report"
+    PAGE = "42 in table\n42 in annex"
     monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda *args: json.dumps(
-        {"status": 200, "url": url, "content": "42 in table; 42 in annex"}))
+        {"status": 200, "url": url, "content": PAGE}))
     _, _, state = execute(tmp_path, {
         "t:goal:1": [tool("fetch_url", url=url),
-                     tool("board_post", kind="fact", text="The result is 42", observation_id="obs-1",
-                          excerpt="42 in table"),
+                     tool("board_post", kind="fact", text="The result is 42", **span_of(PAGE, "table")),
                      final(f"The result is 42 ({url})", work_kind="research")],
         "v:goal:1": [tool("fetch_url", url=url),
-                     tool("board_post", kind="fact", entry_id=1, text="See annex too",
-                          observation_id="obs-1", excerpt="42 in annex"),
+                     tool("board_post", kind="fact", entry_id=1, text="See annex too", **span_of(PAGE, "annex")),
                      tool("read_board_source", entry_id=1, source_index=1),
-                     final("VERIFIED", checked_claims=[claim("42 in annex", "obs-3")])]})
+                     final("VERIFIED", checked_claims=[page_claim(PAGE, "annex")])]})
     assert state["status"] == "completed"
     entry = state["board"][0]
     assert len(entry["sources"]) == 2 and entry["comments"][0]["author"] == "v:goal:1"
@@ -512,13 +528,13 @@ def test_valid_claim_reaches_checker_while_other_attachment_needs_repair(tmp_pat
     monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda *args: json.dumps(
         {"status": 200, "url": url, "content": "2026 3.9% \n2027 3.3%"}))
 
-    def forecast(year, quote):
-        return {"claim": f"Forecast {year}", "evidence": [{"observation_id": "obs-1", "excerpt": quote}]}
+    def forecast(year, value):
+        return page_claim("2026 3.9% \n2027 3.3%", str(year), text=f"Forecast {year}: {value}")
 
-    good = forecast(2026, "2026 3.9%")
-    wrong = forecast(2027, "2027 9.9%")
-    fixed = forecast(2027, "2027 3.3%")
-    answer = f"Forecast 2026 and Forecast 2027 ({url})"
+    good = forecast(2026, "3.9%")
+    wrong = forecast(2027, "9.9%")  # 9.9 is not in the cited span: the code refuses it
+    fixed = forecast(2027, "3.3%")
+    answer = f"Forecast 2026: 3.9% and Forecast 2027: 3.3% ({url})"
     _, backend, state = execute(tmp_path, {
         "t:goal:1": [tool("fetch_url", url=url), final(answer, work_kind="research", checked_claims=[good, wrong])],
         "v:goal:1": [tool("read_board_source", entry_id=1), final("VERIFIED", checked_claims=[good])],

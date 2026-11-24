@@ -191,10 +191,9 @@ class WorkspaceTools:
             if self.search_url:
                 tools["web_search"]["window"] = ("optional day, week, month or year: only pages "
                                                  "that recent (news, prices, releases)")
-            tools["fetch_url"] = {"url": "http(s) page to read as text (public sites only)",
-                                  "offset": "optional character offset for long pages",
-                                  "freshness": "live, news, reference (default), or stable",
-                                  "refresh": "true to bypass cache and recheck"}
+            tools["fetch_url"] = {"url": "http(s) page or PDF (public sites only); stored whole, shown as "
+                                         "numbered spans",
+                                  "freshness": "live, news, reference (default), or stable"}
         if read_only:
             tools.pop("write_file")
         return json.dumps({"tools": tools, "your_output_directory": str(self.output.relative_to(self.root)),
@@ -275,10 +274,30 @@ class WorkspaceTools:
             return self._cached_web("search", arguments,
                                     lambda: self._web_search(str(arguments.get("query", "")), window))
         if name == "fetch_url" and self.allow_network:
-            offset = int(arguments.get("offset", 0) or 0)
-            if offset < 0:
-                raise ValueError("offset must be nonnegative")
-            return self._cached_web("fetch", arguments, lambda: self._fetch_url(str(arguments.get("url", "")), offset))
+            from .documents import DocumentStore, page
+            url = str(arguments.get("url", ""))
+            store = DocumentStore(self.root)
+            # A page is fetched once per run: the stored document is what
+            # evidence cites, so opening it again is reading it, not the
+            # network, and a page that failed to load has been tried, with
+            # the server's answer as the reason. Paging is read_observation's.
+            failed = store.failure(url)
+            if failed is not None:
+                return json.dumps({**failed, "already_tried": True}, ensure_ascii=False)
+            doc = store.by_url(url)
+            if doc is not None:
+                return json.dumps({**page(doc, 0), "already_opened": True, "cache_hit": True,
+                                   "note": "already opened in this run; read_observation with its "
+                                           "observation_id and offset = a span index pages through it"},
+                                  ensure_ascii=False)
+            identity = {k: v for k, v in arguments.items() if k in ("url", "freshness")}
+            data = json.loads(self._cached_web("fetch", identity, lambda: self._fetch_document(url)))
+            doc = store.get(data.get("doc_id")) if not data.get("error") else None
+            if doc is None:
+                store.fail(url, data)
+                return json.dumps(data, ensure_ascii=False)
+            return json.dumps({**page(doc, 0), **{k: data[k] for k in ("freshness_class",) if k in data},
+                               "cache_hit": bool(data.get("cache_hit"))}, ensure_ascii=False)
         if name == "run_artifact" and self.allow_python:
             return self._run_artifact(arguments, min(timeout, 30))
         if name == "run_python" and self.allow_python:
@@ -413,6 +432,30 @@ class WorkspaceTools:
                             "snippet": strip(snippet.group(1) if snippet else "")[:300]})
         return results
 
+    def _fetch_document(self, url: str) -> str:
+        """Fetch a page or PDF, store it whole as spans, return its doc_id."""
+        from .documents import DocumentStore, segment_html, segment_text
+
+        data = json.loads(self._fetch_url(url))
+        if data.get("error") or data.get("status") != 200:
+            return json.dumps(data, ensure_ascii=False)
+        html = data.pop("html", None)
+        meta = {k: data.get(k) for k in ("published_at", "modified_at", "date_conflict") if data.get(k)}
+        if html:
+            spans, found = segment_html(html)
+            meta = {**found, **meta}
+        else:
+            spans = segment_text(str(data.get("content") or ""))
+        if not spans:
+            return json.dumps({**{k: data.get(k) for k in ("url", "requested_url", "status")},
+                               "error": "empty_document"})
+        doc = DocumentStore(self.root).put(
+            url=data.get("url") or url, requested_url=data.get("requested_url") or url, status=200,
+            text="\n".join(s["text"] for s in spans), spans=spans, media_type=data.get("media_type", "text/html"),
+            meta=meta, fetched_at=data.get("fetched_at") or datetime.now(timezone.utc).isoformat())
+        return json.dumps({"url": doc["url"], "requested_url": doc["requested_url"], "status": 200,
+                           "doc_id": doc["doc_id"], "cache_control": data.get("cache_control", "")})
+
     def _fetch_url(self, url: str, offset: int = 0) -> str:
         final_url, response = self._get(url)
         fetched_at = datetime.now(timezone.utc).isoformat()
@@ -421,10 +464,20 @@ class WorkspaceTools:
         if response.status_code != 200:
             return json.dumps({"url": final_url, "requested_url": url, "status": response.status_code,
                                "error": "rate_limited" if response.status_code == 429 else "http_error"})
-        if "pdf" in kind or final_url.lower().endswith(".pdf"):
-            return json.dumps({"url": final_url, "status": response.status_code, "note":
-                               "PDF: download and read it with run_python (pip install pypdf)."})
+        if "pdf" in kind or final_url.lower().endswith(".pdf") or body[:5] == b"%PDF-":
+            # PDF to text by code: what a cell can find must not depend on a
+            # model deciding to write a parser.
+            from .documents import pdf_text
+            try:
+                text = pdf_text(body)
+            except Exception as exc:  # noqa: BLE001 - an unreadable PDF is a failed fetch
+                return json.dumps({"url": final_url, "requested_url": url, "status": response.status_code,
+                                   "error": f"pdf_unreadable: {type(exc).__name__}"})
+            return json.dumps({"url": final_url, "requested_url": url, "status": 200, "content": text,
+                               "total_chars": len(text), "fetched_at": fetched_at, "media_type": "application/pdf",
+                               "content_hash": hashlib.sha256(text.encode()).hexdigest()}, ensure_ascii=False)
         text = body.decode(response.encoding or "utf-8", errors="replace")
+        raw_html = text
         dates = {}
         if "html" in kind or text.lstrip().lower().startswith(("<!doctype", "<html")):
             parser = _TextExtractor()
@@ -438,8 +491,9 @@ class WorkspaceTools:
                         dates["date_conflict"] = True
                     dates.setdefault(key, match.group(1))
             text = parser.text()
-        chunk = text[offset:offset + 20000]
+        chunk = text[offset:]
         return json.dumps({"url": final_url, "requested_url": url, "status": response.status_code, "content": chunk,
+                           **({"html": raw_html} if raw_html is not text else {}),
                            "total_chars": len(text), "offset": offset, "fetched_at": fetched_at,
                            "published_at": dates.get("published_at"), "modified_at": dates.get("modified_at"),
                            "date_conflict": dates.get("date_conflict", False),

@@ -16,8 +16,9 @@ from pydantic import ValidationError
 
 from .coordinator import CoordinatorMixin
 from . import claims
+from .documents import DocumentStore, page
 from .evidence import board_attachment, file_hashes, observations
-from .excerpt import page_excerpt, stalled_research_sources, terms_of
+from .excerpt import RESEARCH_WRAP_STEPS, page_excerpt, stalled_research_sources, terms_of, whole_document
 from .native import NATIVE_RULES, PROSE_REPLY, tool_specs
 from .stigmergy import StigmergyMixin
 from .llm import Budget, BudgetExceeded, RunInterrupted, SwarmsBackend, TaskTimeLimit, parse_json
@@ -121,9 +122,10 @@ EVIDENCE_PREVIEW = 100
 LATEST_OBSERVATION_LIMIT = 16000
 
 
-def _compact_history(history: list, terms: set[str] | None = None) -> list:
+def _compact_history(history: list, terms: set[str] | None = None, docs: DocumentStore | None = None) -> list:
     """With terms, a long web page seen last comes as its relevant
-    paragraphs (see excerpt.py); anything else the agent read last, whole."""
+    paragraphs (see excerpt.py); anything else the agent read last, whole.
+    A stored document is ranked whole, not just the spans of its last page."""
     def clip(text, limit=HISTORY_TEXT_LIMIT):
         text = str(text)
         if len(text) <= limit:
@@ -135,8 +137,14 @@ def _compact_history(history: list, terms: set[str] | None = None) -> list:
     for index, item in enumerate(history):
         if index == last_observation:
             before = history[index - 1].get("action", {}) if index else {}
-            excerpt = (page_excerpt(item["observation"], terms)
-                       if terms is not None and before.get("tool") == "fetch_url" else None)
+            observation = item["observation"]
+            if terms is not None and before.get("tool") in ("fetch_url", "read_observation"):
+                arguments = before.get("arguments") or {}
+                if not arguments.get("from_span") and "offset" not in arguments:
+                    observation = whole_document(observation, docs)
+            paged = before.get("tool") == "fetch_url" or (before.get("tool") == "read_observation"
+                                                          and observation is not item["observation"])
+            excerpt = page_excerpt(observation, terms) if terms is not None and paged else None
             compact.append({**item, "observation": excerpt or clip(item["observation"],
                                                                    LATEST_OBSERVATION_LIMIT)})
             continue
@@ -993,7 +1001,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 raise ReplanRequested("User correction pending")
             if deadline is not None and deadline() <= 0:
                 # Retries must not outlive the task's time either.
-                raise TaskTimeLimit("its time ran out while waiting for a model")
+                raise TaskTimeLimit("its time limit was reached")
             try:
                 extra = {k: v for k, v in (("avoid_families", avoid_families), ("tier_hint", tier_hint),
                                            ("prefer_model", prefer_model), ("tools", tools)) if v}
@@ -1260,18 +1268,21 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             system_instruction += ("\nShared board: the context's `board` is what the whole swarm has learned. "
                                    "Read any attachment with read_board_source({entry_id}); cite the "
                                    "observation_id of that read. To add a source passage to a claim, call "
-                                   "board_post with {entry_id, text, observation_id, excerpt}. You judge: "
+                                   "board_post with {entry_id, text, span_ids} (a page's span ids; for run output "
+                                   "observation_id and its exact excerpt). You judge: "
                                    "objections go in your PROBLEMS verdict, not to the board.")
         elif self.config.board:
             system_instruction += ("\nShared board: the context's `board` is what the whole swarm has learned. "
                                    "Read earlier decisions and explain any disagreement on their entry. To share with every agent, "
                                    "call tool board_post with {\"kind\": fact|decision|assumption|dead_end, "
                                    "\"text\": \"...\"} — a fact you verified, a choice you made, an assumption, "
-                                   "or an approach that failed. To attach a saved source passage, include "
-                                   "observation_id and its exact excerpt in board_post. Read any attachment "
+                                   "or an approach that failed. To attach a source passage, include the span_ids of "
+                                   "the fetched page's spans that say it (the text is copied by the system); "
+                                   "for run output, observation_id and its exact excerpt. Read any attachment "
                                    "with read_board_source({entry_id}); cite the observation_id of that read. "
                                    "For research you may also attach passages to claims when finishing via "
-                                   "checked_claims: [{claim, evidence: [{observation_id, excerpt}]}].")
+                                   "checked_claims: [{claim, evidence: [{span_ids}]}]; each number in a claim must "
+                                   "stand in the spans it cites.")
         if participant and self.config.board and "propose_finish" in engine_tools:
             system_instruction += (" You share responsibility for the whole user_goal. Look at what other agents "
                                    "are doing. When a finding changes the plan, direct a specialist with "
@@ -1296,6 +1307,7 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             system_instruction += ("\nDo not modify deliverables. You can inspect saved board sources and "
                                    "observations, read files, check sources and run independent checks.")
         deadline = self._task_deadline(key) if self.config.engine == "swarm" else None
+        refused: list[str] = []  # families that would not write up when asked to
         while self.config.max_steps is None or record["steps"] < self.config.max_steps:
             self.budget.check()
             if deadline is not None and deadline() <= 0:
@@ -1308,7 +1320,8 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                 raise TaskTimeLimit(why)
             swarm = self.config.engine == "swarm"
             terms = self._excerpt_terms(key, record) if swarm else None
-            history = json.dumps(_compact_history(record["history"][-8:], terms), ensure_ascii=False)
+            history = json.dumps(_compact_history(record["history"][-8:], terms, DocumentStore(self.store.workspace)),
+                                 ensure_ascii=False)
             # The swarm's board is already in the agent's brief: sending it a
             # second time here doubled it in every prompt.
             evidence = record.get("evidence_index", [])
@@ -1344,10 +1357,15 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                                 supplied_results.append((item, content))
                     worker_context = json.dumps(brief, ensure_ascii=False)
                 if research_worker:
-                    sources = stalled_research_sources(record["history"], terms)
+                    sources = stalled_research_sources(record["history"], terms, docs=DocumentStore(self.store.workspace))
+                    wrap_why = "Search has stopped adding evidence."
+                    if sources is None and record["steps"] >= RESEARCH_WRAP_STEPS:
+                        sources = stalled_research_sources(record["history"], terms, min_idle=0,
+                                                           docs=DocumentStore(self.store.workspace)) or None
+                        wrap_why = f"You have used {record['steps']} research steps."
                     if sources is not None:
                         live["opened_sources"] = sources
-                        step_instruction += ("\nSearch has stopped adding evidence. Finish now with the "
+                        step_instruction += (f"\n{wrap_why} Finish now with the "
                                              "supported findings, their URLs, and any remaining gaps. "
                                              "Use work_kind=research for factual findings.")
                         step_specs = [s for s in specs if s["function"]["name"] == "finish"] if specs else None
@@ -1367,12 +1385,19 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
             action, family = self._structured_answer(key, step_instruction,
                                                      worker_context + "\nOBSERVATIONS:\n" + history
                                                      + "\nLIVE_STATE:\n" + json.dumps(live, ensure_ascii=False), Action,
-                                                     avoid_families=avoid_families,
+                                                     avoid_families=(avoid_families or []) + refused or None,
                                                      max_failures=max_failures, tier_hint=tier_hint,
-                                                     prefer_model=record.get("model_key"), meta=meta,
-                                                     tools=step_specs, deadline=deadline if specs else None,
-                                                     hints=hints)
+                                                     prefer_model=None if refused else record.get("model_key"),
+                                                     meta=meta, tools=step_specs,
+                                                     deadline=deadline if specs else None, hints=hints)
             if sources is not None and action.kind != "final":
+                # Some providers ignore a required function (Ollama's and
+                # Cloudflare's OpenAI layers): a model of another family gets
+                # the write-up once before the task ends unconfirmed.
+                if not refused and family:
+                    refused.append(family)
+                    self.store.event("wrap_refused", task=key, family=family, answered=action.kind)
+                    continue
                 raise TaskTimeLimit("search stopped adding evidence")
             if build_wrap and action.kind != "final":
                 raise TaskTimeLimit("its deliverable passed and it kept looking")
@@ -1434,7 +1459,14 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                     offset = int(action.arguments.get("offset", 0))
                     if offset < 0:
                         raise ValueError("offset must be nonnegative")
-                    observation = _reread(previous["observation"], observation_id, offset)
+                    try:
+                        doc_id = json.loads(previous["observation"]).get("doc_id")
+                    except (TypeError, ValueError, AttributeError):
+                        doc_id = None
+                    doc = DocumentStore(self.store.workspace).get(doc_id) if doc_id else None
+                    # A document is re-read as its spans, so a quote keeps its ids.
+                    observation = (json.dumps(page(doc, offset), ensure_ascii=False) if doc
+                                   else _reread(previous["observation"], observation_id, offset))
                 elif action.tool == "ask_peer" and participant and self.config.board:
                     observation = json.dumps(self._ask_peer(participant, key, action.arguments))
                 elif action.tool == "propose_finish" and participant and self.config.board:
@@ -1444,10 +1476,10 @@ class SwarmEngine(StigmergyMixin, CoordinatorMixin):
                     if kind not in BOARD_KINDS:
                         raise ValueError(f"board_post kind must be one of {BOARD_KINDS}")
                     source = None
-                    if "observation_id" in action.arguments or "excerpt" in action.arguments:
-                        source = board_attachment(observations(record), action.arguments.get("observation_id"),
-                                                  action.arguments.get("excerpt"), self.store.workspace)
                     text = str(action.arguments.get("text", "")).strip()
+                    if any(k in action.arguments for k in ("observation_id", "excerpt", "span_ids")):
+                        source = board_attachment(observations(record), action.arguments, self.store.workspace,
+                                                  claim=text)
                     recipient = action.arguments.get("to_task")
                     if recipient and ("entry_id" not in action.arguments or not participant):
                         raise ValueError("An addressed reply needs an existing entry_id and a swarm participant")

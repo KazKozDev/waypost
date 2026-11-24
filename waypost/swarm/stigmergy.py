@@ -19,10 +19,12 @@ import time
 from datetime import datetime
 
 from . import claims
-from .evidence import (board_attachment, cited_urls, evidence_errors, file_hashes, observations, quoted_source_claims,
+from . import registry as reg
+from . import spec as specs
+from .evidence import (NumberNotInSpan, board_attachment, cited_urls, evidence_errors, file_hashes, observations, quoted_source_claims,
                        research_findings)
 
-from .llm import TaskTimeLimit
+from .llm import Answer, TaskTimeLimit
 from .roles import ROLES, agent_hints, checker_hints
 from .models import Action
 
@@ -106,8 +108,9 @@ VERIFY_RULES = (
     "items, length, language, format, what must be included — and check each one separately; any unmet "
     "requirement is a problem, as is a result that is cut off or incomplete. {how}\nFinish with kind=final and answer starting with the word VERIFIED if it holds up, or "
     "with PROBLEMS: followed by one problem per line. For research, analyze and build, VERIFIED also "
-    "requires checked_claims: [{{claim, evidence: [{{observation_id, excerpt}}]}}]. Copy exact excerpts "
-    "from your successful observations, cover every important claim and every cited source. Research "
+    "requires checked_claims: [{{claim, evidence: [{{span_ids}}]}}] for web pages (the system copies the "
+    "spans' text; each number in a claim must stand in them), or [{{observation_id, excerpt}}] with an exact "
+    "excerpt of run output. Cover every important claim and every cited source. Research "
     "requires an opened source or its saved passage; analyze requires an independent calculation; build requires run_artifact. "
     "Check publication/event dates against the requested time, distinguish current state from historical "
     "news, and report unknown or conflicting dates instead of assuming freshness."
@@ -371,6 +374,9 @@ class StigmergyMixin:
         tasks = self._tasks()
         for t in tasks.values():
             if t["status"] == "waiting" and all(tasks[c]["status"] in TERMINAL for c in t["children"] + t.get("questions", [])):
+                if t.get("cells_goal"):
+                    self._finish_cell_goal(t)
+                    continue
                 t["status"] = "needed"
                 self.store.event("task_ready_to_integrate", task=t["id"])
 
@@ -467,6 +473,7 @@ class StigmergyMixin:
             # What kind of work the goal is, the agent says when it finishes.
             self._new_task("goal", self.state["task"], kind="auto")
             self.state.setdefault("acceptance", [self.state["task"]])
+            self._plan_cells(tasks["goal"])
         if not self.state.get("swarm_recovered"):
             # A claim held by a run that died is no one's claim now.
             for t in tasks.values():
@@ -500,6 +507,65 @@ class StigmergyMixin:
                 self._swarm_finish(goal, reason=f"{stale} steps without a single mark changing")
         else:
             self.state["swarm_stale"] = 0
+
+    # ---------------------------------------------------------- cells
+    def _plan_cells(self, goal: dict):
+        """A request for values of a known indicator from known publishers
+        is decomposed by code (spec.py): one subtask per publisher with the
+        cells it can serve, one that combines them. What no publisher
+        publishes is INFEASIBLE before anyone starts. Anything else is left
+        to the goal's agent, as before."""
+        from .models import PublisherCheck
+
+        parsed = specs.parse(self.state["task"])
+        if parsed is None:
+            return
+        known = {p: specs.publisher_name(p, "en") for p in reg.PUBLISHERS}
+        try:
+            check, _ = self._structured_answer(
+                "cell-planner",
+                "List the organisations this request names as sources of data that are NOT in KNOWN. "
+                "Copy each name exactly as the request writes it. Empty list if there are none.",
+                json.dumps({"request": self.state["task"], "known": known}, ensure_ascii=False), PublisherCheck, max_failures=1)
+            others = [n for n in check.other_publishers
+                      if n.strip() and n.lower() in self.state["task"].lower()]
+        except Exception as exc:  # noqa: BLE001 - the registry's names stand on their own
+            if type(exc).__name__ in _PASSTHROUGH:
+                raise
+            others = []
+            self.store.event("cell_planner_unavailable", error=f"{type(exc).__name__}: {exc}"[:300])
+        if others:
+            # A source the registry cannot judge: the cell path would drop it.
+            self.store.event("cell_path_declined", reason="unknown publishers", publishers=others[:8])
+            return
+        year = datetime.now().year
+        cells = specs.cells(parsed, year)
+        self.state["spec"] = parsed
+        self.state["cells"] = cells
+        lang = parsed["language"]
+        children = []
+        for publisher in parsed["publishers"]:
+            group = [c for c in cells if c["publisher"] == publisher and c["state"] == "QUEUED"]
+            if not group:
+                continue
+            tid = f"goal.{publisher}"
+            task = self._new_task(tid, specs.subtask_goal(publisher, group, lang), kind="research",
+                                  parent=goal["id"], depth=1, fresh=True)
+            task["cells"] = [c["id"] for c in group]
+            children.append(tid)
+        if children:
+            self._admit_cells([self._tasks()[c] for c in children])
+            # No combining agent: when the publishers' tasks are finished the
+            # code renders the answer from the journal (cells.render).
+            goal["children"] = children
+            goal["status"] = "waiting"
+            goal["cells_goal"] = True
+        self.store.event("cells_planned", cells=len(cells), all=cells,
+                         queued=sum(c["state"] == "QUEUED" for c in cells),
+                         infeasible=[c["id"] for c in cells if c["state"] == "INFEASIBLE"],
+                         substitutes=[c["id"] for c in cells if c.get("substitute_for")])
+        if children:
+            self.store.event("task_split", task=goal["id"], children=children, by="code")
 
     def _run_queue(self, goal: dict):
         """Keep every agent busy: the moment one finishes, the next ready
@@ -578,6 +644,9 @@ class StigmergyMixin:
             # Accepted is not the same as run: a choice or a text can be
             # accepted with the program it came with never executed.
             self.state["draft"] += "\n\n---\nNot verified by running: " + ", ".join(unrun)
+        if infeasible := specs.infeasible_report(self.state.get("cells") or [],
+                                                 (self.state.get("spec") or {}).get("language", "en")):
+            self.state["draft"] += "\n\n---\n" + infeasible
         self.state["draft"] += self._package_files()
         accepted = goal["status"] == "done" and goal.get("verified") and not reason
         self.state["status"] = "completed" if accepted else "partial"
@@ -800,6 +869,12 @@ class StigmergyMixin:
     def _swarm_attempt(self, task: dict, key: str):
         if self._consider_finish(task):
             return
+        if task.get("cells"):
+            # A publisher's cells: no agent loop. The code finds and fetches
+            # the documents; a model only picks token ids (cells.py).
+            self._extract_cells(task, key)
+            self._finish_cells(task, key)
+            return
         with self._board_lock:
             avoid = self._poor_families(f"swarm-{task.get('work_kind') or task['kind']}") + task.get("tried_families", [])
         try:
@@ -841,6 +916,428 @@ class StigmergyMixin:
             raise
         with self._board_lock:
             task.pop("active_key", None)
+
+    # ----------------------------------------------------------- cells
+
+    def _decider(self) -> str | None:
+        """The decision model's family when one is configured (llm.SwarmsBackend.decider)."""
+        probe = getattr(self.backend, "decider", None)
+        return probe() if callable(probe) else None
+
+    def _cell_fetch(self, tools, url: str) -> dict:
+        """A candidate fetched by code. A refusal (a private host, a file
+        larger than the fetch limit) is that candidate tried, with its reason."""
+        try:
+            return json.loads(tools.execute("fetch_url", {"url": url}))
+        except ValueError as exc:
+            return {"url": url, "status": None, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+    def _cell_tools(self, key: str):
+        from .tools import WorkspaceTools
+        network = self.config.allow_network
+        search_url = self.config.base_url if network and self.config.privacy != "strict" else None
+        return WorkspaceTools(self.store.workspace, "artifacts/" + key.replace(":", "/"), False, network,
+                              read_only=True, search_url=search_url)
+
+    def _source_cells(self, task: dict, key: str) -> list[dict]:
+        """Sourcer: the registry's queries, results on the publisher's
+        domains, every candidate fetched by code, newest document first."""
+        from . import cells as ex
+        from .documents import DocumentStore
+        publisher = self._tasks()[task["id"]]["cells"][0].split(".")[0]
+        profile = reg.PUBLISHERS[publisher]
+        tools = self._cell_tools(key)
+        urls = []
+        for query in ex.queries(publisher, self.state["spec"], datetime.now().year):
+            found = json.loads(tools.execute("web_search", {"query": query}))
+            for item in found.get("results") or []:
+                url = str(item.get("url") or "")
+                if ex.on_domains(url, profile["domains"]) and url not in urls:
+                    urls.append(url)
+        docs, store = [], DocumentStore(self.store.workspace)
+        for url in urls:
+            seen = self._cell_fetch(tools, url)
+            doc = store.get(seen.get("doc_id")) if seen.get("status") == 200 else None
+            if doc is None:
+                self.store.event("cell_candidate_failed", task=task["id"], url=url,
+                                 status=seen.get("status"), error=seen.get("error"))
+            elif all(d["doc_id"] != doc["doc_id"] for d in docs):
+                docs.append(doc)
+        docs.sort(key=lambda d: (bool(ex.doc_date(d)), ex.doc_date(d)), reverse=True)
+        self.store.event("cells_sourced", task=task["id"], candidates=len(urls),
+                         documents=[{"doc_id": d["doc_id"], "url": d["url"], "date": ex.doc_date(d)} for d in docs])
+        return docs
+
+    def _admit_cells(self, tasks: list[dict]):
+        """Budget as admission (step 6): the documents of every publisher are
+        sourced by code first, then μ₀ — each part's extraction by every
+        family of the pool, plus its one blind check — is known before any
+        extraction, and is set against the calls the user gave the run.
+        What does not fit is not started, and the report says so."""
+        from . import cells as ex
+        from .engine import LATEST_OBSERVATION_LIMIT
+        with ThreadPoolExecutor(max_workers=max(1, len(tasks))) as pool_:
+            sourced = list(pool_.map(lambda t: self._source_cells(t, f"s:{t['id']}"), tasks))
+        by_id = {c["id"]: c for c in self.state["cells"]}
+        probe = getattr(self.backend, "families", None)
+        pool = probe() if callable(probe) else None
+        decider = self._decider()
+        if pool and decider:
+            pool = sorted(set(pool) | {decider})
+        # Every family once, the blind check once, and the decision model's
+        # second question when its menu spans more than one group.
+        per_part = len(pool) + 1 + bool(decider) if pool else None
+        queues = []
+        for task, docs in zip(tasks, sourced):
+            mine = [by_id[i] for i in task["cells"]]
+            queues.append([(task, d, part) for d in docs
+                           for part in ex.parts(ex.relevant(d, mine), LATEST_OBSERVATION_LIMIT)])
+            task["documents"] = [d["doc_id"] for d in docs]
+            task["parts"] = []
+        # Every publisher's newest document before anyone's second one.
+        order = [q[i] for i in range(max((len(q) for q in queues), default=0)) for q in queues if i < len(q)]
+        left = (self.config.max_calls - self.state.get("calls", 0)) if self.config.max_calls else None
+        mu0, refused = 0, []
+        for task, doc, part in order:
+            cost = per_part or 0
+            if per_part and left is not None and mu0 + cost > left:
+                refused.append((task, doc, part))
+                continue
+            mu0 += cost
+            task["parts"].append([doc["doc_id"], [s["id"] for s in part]])
+        for task, doc, part in refused:
+            task.setdefault("refused_parts", []).append([doc["doc_id"], [s["id"] for s in part]])
+        self.state["admission"] = {"mu0": mu0 if per_part else None, "budget": left, "families": pool,
+                                   "per_part": per_part, "decider": decider,
+                                   "parts": len(order), "refused_parts": len(refused)}
+        self.store.event("admission", **self.state["admission"])
+
+    def _extract_cells(self, task: dict, key: str):
+        """Extractor: per (document part, family) one call; each answer
+        moves every cell of the call on (proposed, absent here, or this
+        family struck), so the calls are bounded before the first one."""
+        from . import cells as ex
+        from .engine import LATEST_OBSERVATION_LIMIT, ModelUnavailable
+        with self.budget.lock:
+            record = self.state["records"].setdefault(key, {"history": [], "steps": 0, "status": "running"})
+        by_id = {c["id"]: c for c in self.state["cells"]}
+        mine = [by_id[i] for i in task["cells"]]
+        lang = self.state["spec"]["language"]
+        labels = {c["id"]: specs.label(c, "en") for c in mine}
+        from .documents import DocumentStore
+        store = DocumentStore(self.store.workspace)
+        pool = (self.state.get("admission") or {}).get("families")
+        # The admitted parts; a part is what fits one call: the context the
+        # pool's prompts already carry (engine.LATEST_OBSERVATION_LIMIT).
+        plan = [(store.get(d), [store.span(s)[1] for s in ids]) for d, ids in task.get("parts", [])]
+        docs = [store.get(d) for d in task.get("documents", [])]
+        self.store.event("extraction_bound", task=task["id"], parts=len(plan), families=pool,
+                         bound=len(plan) * len(pool) if pool else None)
+        def extract(doc, part):
+            # Each (cell, part) is read once: a cell back in the queue reads on.
+            here = part[0]["id"]
+            if all(p[0]["id"] != here for _, p in plan):
+                plan.append((doc, part))
+            open_cells = [c for c in mine if c["state"] == "QUEUED" and here not in c.get("read", [])
+                          and any(ex._period_ok(c, s) for s in part)]
+            for cell in open_cells:
+                cell.setdefault("read", []).append(here)
+            tried: list[str] = []
+            decider = self._decider()
+            while open_cells:
+                system, prompt = ex.prompt(open_cells, part, doc, labels)
+                role = f"x:{task['id']}:{doc['doc_id']}:{len(tried) + 1}"
+                try:
+                    if decider and decider not in tried:
+                        # The same choice, asked of the decision model first.
+                        choices = ex.tournament(lambda state, q: self.backend.decide(role, state, q),
+                                                ex.spans_state(part), ex.value_asks(open_cells, part, labels))
+                        raw = Answer(ex.value_answer(choices), decider)
+                    else:
+                        raw = self.backend.ask(role, system, prompt, schema=ex.schema(open_cells, part),
+                                               avoid_families=tried or None)
+                except Exception as exc:  # noqa: BLE001
+                    if type(exc).__name__ in _PASSTHROUGH:
+                        raise
+                    if not tried:
+                        # The router did not answer: no transition, the task waits.
+                        with self._board_lock:
+                            task["status"] = "needed"
+                        raise ModelUnavailable(f"{role}: {type(exc).__name__}: {str(exc)[:200]}") from exc
+                    break  # no family left for this part: the pool is spent
+                family = getattr(raw, "family", None) or "unknown"
+                if family in tried:
+                    break  # the router has no other family for it
+                tried.append(family)
+                verdict = ex.judge(raw, open_cells, part)
+                with self._board_lock:
+                    for cell in open_cells:
+                        outcome, proposal = verdict[cell["id"]]
+                        if outcome == "proposed":
+                            cell.update(state="PROPOSED", proposal={**proposal, "doc_id": doc["doc_id"],
+                                        "part": [s["id"] for s in part],
+                                        "url": doc["url"], "published_at": doc.get("published_at"),
+                                        "modified_at": doc.get("modified_at"), "family": family})
+                        cell.setdefault("tried", []).append({"doc_id": doc["doc_id"], "family": family,
+                                                             "outcome": outcome, "reason": proposal if
+                                                             outcome == "invalid" else None})
+                        self.store.event(f"cell_{outcome}", task=task["id"], cell=cell["id"],
+                                         doc_id=doc["doc_id"], family=family,
+                                         **({"reason": proposal} if outcome == "invalid" else {}),
+                                         **({"proposal": cell["proposal"]} if outcome == "proposed" else {}))
+                    self._cells_report()
+                    self.budget.checkpoint()
+                open_cells = [c for c in open_cells if verdict[c["id"]][0] == "invalid"]
+                if pool and set(pool) <= set(tried):
+                    break
+
+        docs = [d for d in docs if d]
+        per_part = (self.state.get("admission") or {}).get("per_part") or 0
+        admitted = True
+        while True:
+            for doc, part in list(plan):
+                if not admitted and self.config.max_calls and self.state.get("calls", 0) + per_part > self.config.max_calls:
+                    if any(c["state"] == "QUEUED" and part[0]["id"] not in c.get("read", []) for c in mine):
+                        task.setdefault("refused_parts", []).append([doc["doc_id"], [s["id"] for s in part]])
+                    continue
+                extract(doc, part)
+            self._follow_links(task, docs, mine, labels, extract)
+            # A check that finds no value where the first read one sends the
+            # cell back: the parts it has not read yet may hold it. Parts
+            # only run out, so this ends.
+            if not self._cross_check_cells(task):
+                break
+            admitted = False  # these reads were not in μ₀: each is admitted as it comes
+        with self._board_lock:
+            for cell in mine:
+                if cell["state"] == "QUEUED":
+                    unread = [d for d, ids in task.get("refused_parts", [])
+                              if any(ex._period_ok(cell, store.span(s)[1]) for s in ids if store.span(s))]
+                    cell.update(state="NOT_FOUND", basis={"documents": [d["doc_id"] for d in docs],
+                                                          "candidates": len(docs),
+                                                          **({"budget": sorted(set(unread))} if unread else {})})
+                    self.store.event("cell_not_found", task=task["id"], cell=cell["id"], documents=len(docs),
+                                     basis=cell["basis"])
+            self._cells_report()
+        return record
+
+    def _follow_links(self, task: dict, docs: list[dict], mine: list[dict], labels: dict, extract):
+        """Step 7: cells still open after the sourced documents. A document
+        that does not hold them (listing or report) offers its links; one
+        LinkPicker call picks among them; the code fetches the picked ones
+        and reads those of a strictly lower level, which may in turn offer
+        theirs. Levels only fall, so this ends; each level's calls are
+        admitted against the budget before the level starts."""
+        from . import cells as ex
+        from .engine import LATEST_OBSERVATION_LIMIT, ModelUnavailable
+        per_part = (self.state.get("admission") or {}).get("per_part") or 0
+        decider = self._decider()
+        domains = reg.PUBLISHERS[task["cells"][0].split(".")[0]]["domains"]
+        tools = self._cell_tools(f"lp:{task['id']}")
+        opened = {d["url"] for d in docs} | {d.get("requested_url") for d in docs}
+
+        def fits(cost: int) -> bool:
+            return not self.config.max_calls or self.state.get("calls", 0) + cost <= self.config.max_calls
+
+        frontier = list(docs)
+        while frontier:
+            following = []
+            for parent in frontier:
+                open_cells = [c for c in mine if c["state"] == "QUEUED"]
+                if not open_cells:
+                    return
+                level = ex.LEVELS[ex.doc_type(parent, open_cells)]
+                menu = ex.link_menu(parent, open_cells, domains, opened) if level else []
+                if not menu:
+                    continue
+                if not fits(1 + bool(decider) + per_part):
+                    task.setdefault("refused_links", []).append(parent["doc_id"])
+                    self.store.event("link_pick_refused", task=task["id"], doc_id=parent["doc_id"], reason="budget")
+                    continue
+                system, prompt = ex.link_prompt(menu, open_cells, parent, labels)
+                role = f"lp:{task['id']}:{parent['doc_id']}"
+                try:
+                    if decider:
+                        choices = ex.tournament(lambda state, q: self.backend.decide(role, state, q),
+                                                f"Page: {parent['url']}", ex.link_asks(menu, open_cells, labels))
+                        raw = Answer(ex.links_answer(choices), decider)
+                    else:
+                        raw = self.backend.ask(role, system, prompt, schema=ex.link_schema(menu, open_cells))
+                except Exception as exc:  # noqa: BLE001
+                    if type(exc).__name__ in _PASSTHROUGH:
+                        raise
+                    with self._board_lock:
+                        task["status"] = "needed"
+                    raise ModelUnavailable(f"{role}: {type(exc).__name__}: {str(exc)[:200]}") from exc
+                picked = ex.judge_links(raw, menu, open_cells)
+                self.store.event("links_picked", task=task["id"], doc_id=parent["doc_id"], offered=len(menu),
+                                 picked=[l["url"] for l in picked] if picked is not None else None,
+                                 family=getattr(raw, "family", None))
+                for link in picked or []:
+                    opened.add(link["url"])
+                    seen = self._cell_fetch(tools, link["url"])
+                    from .documents import DocumentStore
+                    child = DocumentStore(self.store.workspace).get(seen.get("doc_id")) if seen.get("status") == 200 else None
+                    if child is None:
+                        self.store.event("cell_candidate_failed", task=task["id"], url=link["url"],
+                                         status=seen.get("status"), error=seen.get("error"))
+                        continue
+                    if any(d["doc_id"] == child["doc_id"] for d in docs):
+                        continue
+                    docs.append(child)
+                    task.setdefault("documents", []).append(child["doc_id"])
+                    open_cells = [c for c in mine if c["state"] == "QUEUED"]
+                    if not open_cells or ex.LEVELS[ex.doc_type(child, open_cells)] >= level:
+                        continue  # not lower than where its link was: read no further down this way
+                    for part in ex.parts(ex.relevant(child, open_cells), LATEST_OBSERVATION_LIMIT):
+                        if not fits(per_part):
+                            task.setdefault("refused_parts", []).append([child["doc_id"], [s["id"] for s in part]])
+                            continue
+                        extract(child, part)
+                    following.append(child)
+            frontier = following
+
+    def _cross_check_cells(self, task: dict) -> list[dict]:
+        """Checker: the same spans, the same closed choice, another family,
+        not shown the first answer. The code compares the two values.
+        Returns the cells sent back to the queue."""
+        from . import cells as ex
+        from .documents import DocumentStore
+        from .engine import ModelUnavailable
+        by_id = {c["id"]: c for c in self.state["cells"]}
+        mine = [by_id[i] for i in task["cells"]]
+        labels = {c["id"]: specs.label(c, "en") for c in mine}
+        store = DocumentStore(self.store.workspace)
+        groups: dict = {}
+        for cell in mine:
+            if cell["state"] == "PROPOSED":
+                p = cell["proposal"]
+                groups.setdefault((p["doc_id"], tuple(p["part"])), []).append(cell)
+        requeued = []
+        for (doc_id, part_ids), group in groups.items():
+            doc = store.get(doc_id)
+            part = [store.span(s)[1] for s in part_ids if store.span(s)]
+            first = sorted({c["proposal"]["family"] for c in group})
+            system, prompt = ex.prompt(group, part, doc, labels)
+            role = f"cx:{task['id']}:{doc_id}"
+            try:
+                raw = self.backend.ask(role, system, prompt, schema=ex.schema(group, part), avoid_families=first)
+            except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ in _PASSTHROUGH:
+                    raise
+                with self._board_lock:
+                    task["status"] = "needed"
+                raise ModelUnavailable(f"{role}: {type(exc).__name__}: {str(exc)[:200]}") from exc
+            family = getattr(raw, "family", None) or "unknown"
+            verdict = ex.judge(raw, group, part) if family not in first else {}
+            with self._board_lock:
+                for cell in group:
+                    outcome, second = verdict.get(cell["id"], ("invalid", "no other family answered"))
+                    p = cell["proposal"]
+                    # The same value, each choice's period checked in its own spans:
+                    # a number a document states twice is still one value.
+                    if outcome == "proposed" and second["value"] == p["value"]:
+                        cell.update(state="CONFIRMED", check={"family": family})
+                    elif outcome == "proposed":
+                        cell.update(state="DISPUTED", check={"family": family, **second})
+                    elif outcome == "absent":
+                        # The second family reads no such value here: the first
+                        # read is not this cell's value, the cell reads on.
+                        cell.setdefault("rejected", []).append({**p, "check_family": family})
+                        cell.pop("proposal")
+                        cell.update(state="QUEUED", check={"family": family, "outcome": "absent"})
+                        requeued.append(cell)
+                    else:
+                        # The second family found nothing, or none answered in
+                        # type: one extraction, marked so in the report.
+                        cell.update(state="SINGLE", check={"family": family, "outcome": outcome,
+                                                           "reason": second})
+                    self.store.event("cell_checked", task=task["id"], cell=cell["id"], state=cell["state"],
+                                     first=p["family"], second=family, check=cell["check"])
+                    self._cells_report()
+                self.budget.checkpoint()
+        return requeued
+
+    def _ledger_cells(self) -> list[dict]:
+        from . import cells as ex
+        try:
+            lines = (self.store.directory / "events.jsonl").read_text().splitlines()
+        except OSError:
+            return []
+        return ex.fold([json.loads(line) for line in lines if line.strip()])
+
+    def _quote_of(self, span_ids) -> str:
+        from .documents import DocumentStore, span_text
+        store = DocumentStore(self.store.workspace)
+        return " / ".join(span_text(store.span(s)[1]) for s in span_ids if store.span(s))
+
+    def _cells_report(self) -> str:
+        """The report after every transition, from the journal alone: a run
+        killed at any point leaves every cell decided so far in it."""
+        from . import cells as ex
+        lang = (self.state.get("spec") or {}).get("language", "en")
+        report = ex.render(self._ledger_cells(), lang, self._quote_of)
+        path = self.store.workspace / "report.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(report)
+        tmp.replace(path)
+        return report
+
+    def _finish_cell_goal(self, goal: dict):
+        import collections
+        report = self._cells_report()
+        states = collections.Counter(c["state"] for c in self._ledger_cells())
+        goal.update(result=report, status="done", verified=True, work_kind="research", phase="finished",
+                    assessment="cells: " + ", ".join(f"{k}={v}" for k, v in sorted(states.items())),
+                    verified_at=time.time())
+        self.store.event("mark_done", task=goal["id"], verified=True, files=[], work_kind="research",
+                         cells=dict(states), by="code")
+
+    def _cells_answer(self, task: dict) -> str:
+        from .documents import DocumentStore, span_text
+        lang = self.state["spec"]["language"]
+        store = DocumentStore(self.store.workspace)
+        ru = lang == "ru"
+        marks = {"CONFIRMED": "подтверждено вторым извлечением" if ru else "confirmed by a second extraction",
+                 "SINGLE": "одно извлечение" if ru else "single extraction",
+                 "DISPUTED": "расхождение" if ru else "disputed"}
+        lines = []
+        for cell in (c for c in self.state["cells"] if c["id"] in task["cells"]):
+            name = specs.label(cell, lang)
+            p = cell.get("proposal")
+            if not p:
+                lines.append(f"- {name}: " + ("не найдено в документах издателя" if ru
+                                              else "not found in the publisher's documents")
+                             + f" ({(cell.get('basis') or {}).get('candidates', 0)})")
+                continue
+            quote = " / ".join(span_text(store.span(s)[1]) for s in p["span_ids"] if store.span(s))
+            date = p.get("published_at") or p.get("modified_at") or "?"
+            value = p["raw"]
+            if cell["state"] == "DISPUTED":
+                value += f" / {cell['check']['raw']}"
+            lines.append(f"- {name}: {value} [{marks.get(cell['state'], cell['state'])}] — «{quote}» — "
+                         f"{p['url']} ({date})")
+        return "\n".join(lines)
+
+    def _finish_cells(self, task: dict, key: str):
+        """Every cell of the task is in a terminal state: the task is done,
+        its result rendered by code. Nothing here is a model's verdict."""
+        import collections
+        answer = self._cells_answer(task)
+        states = collections.Counter(c["state"] for c in self.state["cells"] if c["id"] in task["cells"])
+        with self._board_lock:
+            record = self.state["records"].setdefault(key, {"history": [], "steps": 0})
+            record.update(outcome={"kind": "final", "answer": answer, "work_kind": "research"},
+                          answer=answer, status="done")
+            task.update(result=answer, files=[], work_kind="research", status="done", verified=True,
+                        assessment="cells: " + ", ".join(f"{k}={v}" for k, v in sorted(states.items())),
+                        verified_at=time.time(), phase="finished")
+            task.pop("active_key", None)
+            self.store.event("mark_done", task=task["id"], verified=True, files=[], work_kind="research",
+                             cells=dict(states))
+            self._post("fact", f"{task['id']} done: {answer[:200]}", task["id"])
+            self.budget.checkpoint()
 
     def _consider_finish(self, task):
         """At the whole-goal boundary a peer's candidate goes straight to an
@@ -937,7 +1434,7 @@ class StigmergyMixin:
         # tools, a live summary split itself into research_2026, _2027, …
         # and sent new agents to find what its inputs already held.
         return (task["depth"] < MAX_DEPTH and not task["children"] and not task["depends_on"]
-                and not task.get("question_entry"))
+                and not task.get("question_entry") and not task.get("cells"))
 
     def _call_reserve(self) -> int:
         total = self.config.max_calls
@@ -946,9 +1443,16 @@ class StigmergyMixin:
         low, high = SYNTHESIS_SHARE
         return int(min(max(SYNTHESIS_RESERVE_CALLS, total * low), total * high))
 
+    def _cell_run(self) -> bool:
+        """The cell path: its cost was admitted up front and its answer is
+        rendered by code, so no part of the run is held back for one."""
+        return bool(self._tasks().get(self._goal_id(), {}).get("cells_goal"))
+
     def _in_synthesis_window(self) -> bool:
         """The end of the run, by time or by calls, is kept for the answer:
         four source agents spent all 200 calls and the summary had none."""
+        if self._cell_run():
+            return False
         if self._reserve_s() > 0 and self.budget.remaining() <= self._reserve_s():
             return True
         reserve = self._call_reserve()
@@ -956,6 +1460,8 @@ class StigmergyMixin:
 
     def _run_ending(self) -> bool:
         """Only enough of the run is left to write the answer up."""
+        if self._cell_run():
+            return False
         total = self.config.max_seconds
         if total and self.budget.remaining() <= min(FINISH_FLOOR_S, total * 0.05):
             return True
@@ -975,9 +1481,12 @@ class StigmergyMixin:
         # a middle 'verify' task depending on its sibling used the reserve.
         return not (task.get("parent") == self._goal_id() and task["depends_on"])
 
-    def _task_left(self, task: dict) -> float:
+    def _task_left(self, task: dict, checking: bool = False) -> float:
         """Seconds this task may still work: its own clock, and for source
-        work also the run's time before the synthesis reserve."""
+        work also the run's time before the synthesis reserve. A checker of
+        a finished result may use the reserve down to its floor: two sources
+        delivered at minute 11 and their checks, started in the reserve, had
+        no time — the answers went to the summary unverified."""
         left = float("inf")
         # The goal is the run itself: its clock is the run's. A goal worked
         # whole, unsplit, was stopped at 540 s of a 1800 s run.
@@ -992,8 +1501,11 @@ class StigmergyMixin:
                 left = min(left, limit - (time.time() - branch["first_started"]))
         if self._is_source_work(task):
             if self._reserve_s():
-                left = min(left, self.budget.remaining() - self._reserve_s())
-            if self._call_reserve() and self._in_synthesis_window():
+                floor = min(SYNTHESIS_RESERVE_S, self._reserve_s()) if checking else self._reserve_s()
+                left = min(left, self.budget.remaining() - floor)
+            calls_left = (self.config.max_calls or 0) - self.state.get("calls", 0)
+            if self._call_reserve() and self._in_synthesis_window() and not (
+                    checking and calls_left > SYNTHESIS_RESERVE_CALLS):
                 left = min(left, 0.0)
         if self._run_ending():
             left = min(left, 0.0)
@@ -1012,7 +1524,8 @@ class StigmergyMixin:
         if not key.startswith(("t:", "v:")):
             return None
         task = self._tasks().get(key.split(":")[1])
-        return (lambda: self._task_left(task)) if task else None
+        checking = key.startswith("v:")
+        return (lambda: self._task_left(task, checking)) if task else None
 
     def _time_up(self, task: dict, why: str):
         """The task's time is over: it ends with what it found, as an
@@ -1051,13 +1564,15 @@ class StigmergyMixin:
         """One last call for an agent whose limit is reached: write up what
         it found. Agents rarely keep working_summary, and a live run ended
         with 40 steps of research and nothing to show for them."""
+        from .documents import DocumentStore
         from .engine import _brief_evidence, _compact_history
         from .native import tool_specs
 
         record = self.state["records"].get(key, {})
         context = (json.dumps(self._board_brief(task), ensure_ascii=False)
                    + "\nOBSERVATIONS:\n" + json.dumps(_compact_history(
-                       record["history"][-8:], self._excerpt_terms(key, record)), ensure_ascii=False)
+                       record["history"][-8:], self._excerpt_terms(key, record), DocumentStore(self.store.workspace)),
+                       ensure_ascii=False)
                    + "\nEVIDENCE:\n" + json.dumps([_brief_evidence(e) for e in
                                                    record.get("evidence_index", [])[-12:]],
                                                   ensure_ascii=False))
@@ -1168,11 +1683,14 @@ class StigmergyMixin:
         attachment_problems = []
         if self.config.board and kind in ("research", "build"):
             available = observations(record)
-            for claim in outcome.get("checked_claims") or (quoted_source_claims(answer, available) if kind == "research" else []):
+            for claim in outcome.get("checked_claims") or (quoted_source_claims(answer, available, self.store.workspace) if kind == "research" else []):
                 attachments = []
                 for ref in claim["evidence"]:
                     try:
-                        source = board_attachment(available, ref["observation_id"], ref["excerpt"], self.store.workspace)
+                        source = board_attachment(available, ref, self.store.workspace, claim=claim["claim"])
+                    except NumberNotInSpan as exc:
+                        self.store.event("number_not_in_span", task=key, reason=str(exc))
+                        continue
                     except ValueError as exc:
                         self.store.event("source_attachment_rejected", task=key, reason=str(exc))
                         continue
@@ -1357,7 +1875,7 @@ class StigmergyMixin:
                 body = text.split(":", 1)[1] if text.upper().startswith("PROBLEMS:") else text
                 problems = [line.strip(" -•\t") for line in body.splitlines() if line.strip()]
                 if kind == "research" and problems:
-                    findings = research_findings(record, answer, problems, goal=task["goal"])
+                    findings = research_findings(record, answer, problems, goal=task["goal"], root=self.store.workspace)
                     if findings:
                         return False, findings
                     self.store.event("verdict_without_evidence", task=task["id"], round=round_no,
@@ -1394,7 +1912,7 @@ class StigmergyMixin:
                 if round_no == 2:
                     if required_kind == "research":
                         if not cited_urls(answer):
-                            return False, research_findings(record, answer, [], goal=task["goal"])
+                            return False, research_findings(record, answer, [], goal=task["goal"], root=self.store.workspace)
                         return None
                     return False, errors
                 retry_note = "\nPrevious acceptance lacked valid evidence. Gather it and supply checked_claims."
@@ -1440,6 +1958,8 @@ class StigmergyMixin:
             return self._attempt_failed(task, f"Invalid split: {exc}")
         if task.get("question_entry"):
             return self._attempt_failed(task, "Answer the focused peer question directly")
+        if task.get("cells"):
+            return self._attempt_failed(task, "This task's cells were set by the request; find them, do not split")
         if task["depth"] >= MAX_DEPTH:
             return self._attempt_failed(task, f"Depth {MAX_DEPTH} reached; finish this task without splitting")
         if task["children"]:
@@ -1475,7 +1995,7 @@ class StigmergyMixin:
             try:
                 self._worker("conflict checker", "Independently investigate this conflict using tools. "
                              "Finish with kind=final, winner equal to one task ID (or null if unresolved), "
-                             "answer explaining why, and checked_claims with observation_id and exact excerpt. "
+                             "answer explaining why, and checked_claims with the span_ids that say it. "
                              "Do not choose without evidence.", json.dumps(brief, ensure_ascii=False),
                              vote_key, read_only=True, avoid_families=heard or None, max_failures=1)
             except Exception as exc:

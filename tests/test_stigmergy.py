@@ -84,13 +84,23 @@ def evidence_verdict(excerpt, obs="obs-1"):
     return {"kind":"final","answer":"VERIFIED","checked_claims":[
         {"claim":"Checked against the source or execution", "evidence":[{"observation_id":obs,"excerpt":excerpt}]}]}
 
+PAGE = "330 m, opened in 1889"  # what every fetched page says here
+
+
+def page_verdict(text=PAGE, span=0):
+    """A checker's verdict citing a span of a fetched page: the system copies the text."""
+    from waypost.swarm.documents import doc_id_of
+    return {"kind":"final","answer":"VERIFIED","checked_claims":[
+        {"claim":"Checked against the source", "evidence":[{"span_ids":[f"{doc_id_of(text)}:s{span}"]}]}]}
+
+
 @pytest.fixture(autouse=True)
 def _fake_source(monkeypatch, request):
     if request.node.name.startswith("test_fetch_url_"):
         return
     from waypost.swarm.tools import WorkspaceTools
     monkeypatch.setattr(WorkspaceTools,"_fetch_url",lambda self,url,offset=0: json.dumps(
-        {"url":url,"status":200,"content":"330 m, opened in 1889"}))
+        {"url":url,"status":200,"content":PAGE}))
 
 
 def run(tmp_path, script, **config):
@@ -178,7 +188,7 @@ def test_a_duplicate_source_waits_for_its_twin_and_takes_its_checked_facts(tmp_p
     state, backend, events = run(tmp_path, {
         "t:goal:1": [same],
         "t:goal.x:1": [final_kind("330 m [https://example.org/eiffel]", "research")],
-        "v:goal.x:1": [LOOK, evidence_verdict("330 m")],
+        "v:goal.x:1": [LOOK, page_verdict()],
         "t:goal:2": [final("330 m")], "v:goal:2": [final("VERIFIED")]})
     assert state["status"] == "completed"
     assert not any(c.startswith("t:goal.y") for c in backend.calls)
@@ -427,7 +437,7 @@ LOOK = {"kind": "tool", "tool": "fetch_url", "arguments": {"url":"https://exampl
 def test_research_is_checked_against_its_sources(tmp_path):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [final_kind("330 m, 1889 [https://example.org/eiffel]", "research")],
-        "v:goal:1": [LOOK, evidence_verdict("330 m")]})
+        "v:goal:1": [LOOK, page_verdict()]})
     assert state["tasks"]["goal"]["verified"] is True and state["tasks"]["goal"]["work_kind"] == "research"
     assert "fetch_url" in backend.systems["v:goal:1"]
     assert backend.tiers["v:goal:1"] == "M"
@@ -439,7 +449,7 @@ def test_checker_problems_send_the_work_back_and_it_gets_fixed(tmp_path):
         "t:goal:1": [final_kind("It is 300 m tall. [https://example.org/eiffel]", "research")],
         "v:goal:1": [LOOK, final("PROBLEMS:\n- 300 m | obs-1 | 330 m | height today is 330 m")],
         "t:goal:2": [final_kind("330 m [https://example.org/eiffel]", "research")],
-        "v:goal:2": [LOOK, evidence_verdict("330 m")]})
+        "v:goal:2": [LOOK, page_verdict()]})
     assert state["draft"].startswith("330 m") and state["tasks"]["goal"]["verified"] is True
     assert "height today is 330 m" in backend.prompts["t:goal:2"][0]
     assert any(e["event"] == "verify_failed" for e in events)
@@ -450,7 +460,7 @@ def test_unsubstantiated_rejection_goes_to_another_checker(tmp_path):
     state, _, events = run(tmp_path, {
         "t:goal:1": [final_kind(answer, "research")],
         "v:goal:1": [final("PROBLEMS: sources not verified")],
-        "v:goal:1#2": [LOOK, evidence_verdict("330 m")]})
+        "v:goal:1#2": [LOOK, page_verdict()]})
     assert state["status"] == "completed" and state["draft"] == answer
     assert state["tasks"]["goal"]["attempts"] == 1
     assert not any(e["event"] == "task_repair" for e in events)
@@ -518,7 +528,7 @@ def test_the_checker_may_read_the_web(tmp_path, monkeypatch):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [final_kind("330 m [https://example.org/eiffel]", "research")],
         "v:goal:1": [{"kind": "tool", "tool": "fetch_url", "arguments": {"url": "https://example.org/eiffel"}},
-                     evidence_verdict("330 m")]}, allow_network=True)
+                     page_verdict("330 m")]}, allow_network=True)
     observation = state["records"]["v:goal:1"]["history"][1]["observation"]
     assert "330 m" in observation and "read access" not in observation
     assert state["tasks"]["goal"]["verified"] is True
@@ -569,7 +579,9 @@ def test_fetch_url_returns_readable_text(tmp_path, monkeypatch):
     t = _tools_with(tmp_path, monkeypatch,
                     lambda r: httpx.Response(200, text=page, headers={"content-type": "text/html"}))
     out = json.loads(t.execute("fetch_url", {"url": "https://peps.python.org/pep-0020/"}))
-    assert "Beautiful is better." in out["content"] and "x=1" not in out["content"]
+    text = " ".join(s["text"] for s in out["spans"])
+    assert "Beautiful is better." in text and "x=1" not in text
+    assert [s["id"] for s in out["spans"]] == [out["doc_id"] + ":s0", out["doc_id"] + ":s1"]
 
 
 def test_fetch_url_refuses_local_and_private_targets(tmp_path):
@@ -585,7 +597,7 @@ def test_a_verdict_on_facts_without_evidence_is_thrown_away(tmp_path):
     state, backend, events = run(tmp_path, {
         "t:goal:1": [final_kind("330 m [https://example.org/eiffel]", "research")],
         "v:goal:1": [final("VERIFIED")],        # looked at nothing
-        "v:goal:1#2": [LOOK, evidence_verdict("330 m")]})                      # second checker looks
+        "v:goal:1#2": [LOOK, page_verdict()]})                      # second checker looks
     assert state["tasks"]["goal"]["verified"] is True and state["draft"].startswith("330 m")
     assert any(e["event"] == "verdict_without_evidence" for e in events)
     assert "lacked valid evidence" in backend.systems["v:goal:1#2"]

@@ -100,10 +100,10 @@ def test_a_quote_of_several_output_lines_attaches_the_output_itself(tmp_path):
     (tmp_path / "m.py").write_text("x")
     hashes = file_hashes(tmp_path, ["m.py"])
     available = {"obs-3": ("run_artifact", {"exit_code": 0, "output": output, "artifact_hashes": hashes})}
-    attached = board_attachment(available, "obs-3", quoted, tmp_path)
+    attached = board_attachment(available, {"observation_id": "obs-3", "excerpt": quoted}, tmp_path)
     assert attached["content"] in output and attached["content"].startswith("P1DT2H30M")
     with pytest.raises(ValueError):
-        board_attachment(available, "obs-3", "PT45S -> 46.0", tmp_path)
+        board_attachment(available, {"observation_id": "obs-3", "excerpt": "PT45S -> 46.0"}, tmp_path)
 
 
 def test_caches_are_not_listed_as_an_agents_files(tmp_path):

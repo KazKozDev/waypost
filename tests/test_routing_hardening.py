@@ -566,3 +566,35 @@ def test_429_learning_works_from_the_stated_limit_not_the_manifest(db):
         g._learned["mistral/m#0"].last_grow = 0.0
         g.on_success(o, 0)
     assert ledger._buckets["mistral/m#0"]["rpm"].limit == 8   # never back to 40
+
+
+def test_a_busy_one_slot_local_model_does_not_collect_a_queue(tmp_path):
+    """Five swarm agents queued on the one local slot, 36 s a step, and ran
+    out of time while free cloud models idled: a call that would wait for
+    other generations goes elsewhere, the agent's own model included."""
+    from waypost.router import queued_ahead
+    local = Offering(provider="local", model_id="big-local", base_url="http://127.0.0.1:1/v1",
+                     is_local=True, free=True, concurrency=1, quality_score=0.9,
+                     caps={Capability.TOOLS, Capability.JSON, Capability.STREAM})
+    cloud_model = Offering(provider="c", model_id="flash", base_url="http://c/v1", free=True,
+                           quality_score=0.75, limit_rpd=1000, limit_rpm=100,
+                           caps={Capability.TOOLS, Capability.JSON, Capability.STREAM})
+    ledger = Ledger(str(tmp_path / "q.db"))
+    for o in (local, cloud_model):
+        ledger.register(o)
+    inflight: dict[str, int] = {}
+    router = Router(Registry([local, cloud_model]), ledger, CircuitBreaker(), inflight=inflight,
+                    stochastic=False)
+    req = ChatRequest(messages=[ChatMessage(role="user", content="find the source")],
+                      latency_class="batch", prefer_model=local.key)
+    first = lambda: router.plan(req, classify_l0(req))[0].offering.key  # noqa: E731
+    assert first() == local.key  # free slot: the agent's own model leads
+    inflight[local.key] = 1  # another agent's generation is running
+    assert queued_ahead(local, inflight) == 1
+    assert first() == cloud_model.key
+    # A new agent with no model of its own is not sent into the queue either.
+    fresh = req.model_copy(update={"prefer_model": None})
+    assert router.plan(fresh, classify_l0(fresh))[0].offering.key == cloud_model.key
+    # Still on the ladder: it remains the last rung when the cloud fails.
+    assert local.key in [c.offering.key for c in router.plan(req, classify_l0(req))]
+    assert queued_ahead(cloud_model, {cloud_model.key: 5}) == 0  # no hard limit, no queue

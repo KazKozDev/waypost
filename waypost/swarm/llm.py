@@ -176,7 +176,11 @@ class WaypostLLM:
             # Native tool calling: no JSON mode (Groq refuses the two
             # together) and no output schema — the call is the structure.
             payload["tools"] = self.tools
-            payload["tool_choice"] = "auto"
+            # One function offered means "do this now" (finish after search
+            # stalled): with "auto" the models asked for one more search
+            # instead, and the task ended unconfirmed.
+            only = self.tools[0].get("function", {}).get("name") if len(self.tools) == 1 else None
+            payload["tool_choice"] = {"type": "function", "function": {"name": only}} if only else "auto"
         else:
             payload["response_format"] = {"type": "json_object"}
         if self.deadline_s is not None:
@@ -349,6 +353,45 @@ class SwarmsBackend:
             value = None
         self._capacity = (time.monotonic(), value)
         return value
+
+    def families(self, tokens: int = 6000) -> list[str] | None:
+        """The model families the router could serve a call of this size on
+        now: the pool a cell's document is offered to, one family at a time."""
+        try:
+            with httpx.Client(trust_env=False) as client:
+                r = client.get(self.config.base_url.rstrip("/") + "/capacity",
+                               params={"tokens": tokens, "tools": "false"}, timeout=3.0)
+            data = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        keys = list(data.get("cloud") or []) + list(data.get("local") or [])
+        return sorted({model_family(k.split("/", 1)[-1]) or k for k in keys})
+
+    def decider(self) -> str | None:
+        """The family of the configured decision model, or None: none set, or
+        a cloud one under strict privacy (the document would leave the machine)."""
+        model = self.config.decision_model
+        if not model or (self.config.privacy == "strict" and "cloud" in model.lower()):
+            return None
+        return model_family(model)
+
+    def decide(self, role: str, state: str, questions: dict) -> dict:
+        """One call to the decision model: closed questions about one state.
+        Returns its answers by question name; counted as one call of the run."""
+        self.budget.reserve()
+        with httpx.Client(trust_env=False) as client:
+            r = client.post(self.config.decision_url.rstrip("/") + "/v1/systemone",
+                            timeout=self.config.request_timeout,
+                            json={"model": self.config.decision_model, "state": state, "questions": questions})
+        r.raise_for_status()
+        answers = r.json().get("answers")
+        if not isinstance(answers, dict):
+            raise ValueError(f"{role}: the decision model returned no answers")
+        self.store.event("decision_call", role=role, model=self.config.decision_model,
+                         questions=len(questions))
+        return answers
 
     def ask(self, role: str, system: str, prompt: str, schema: dict | None = None,
             avoid_families: list[str] | None = None, tier_hint: str | None = None,

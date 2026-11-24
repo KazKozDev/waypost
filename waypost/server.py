@@ -2852,9 +2852,11 @@ async def run_job(name: str):
 SWARM_VERDICT_WEIGHT = 0.5
 
 
-def _rate_offering(payload: dict, rating: str):
+def _rate_offering(payload: dict, rating: str, weight: float = SWARM_VERDICT_WEIGHT):
     """Rating of a model in a role, without a request id: the swarm knows
-    which model did a step, not which router request it was."""
+    which model did a step, not which router request it was. A person's
+    rating in the chat comes here too when its answer is no longer
+    remembered (streamed answers are not), at full weight."""
     offering = str(payload.get("offering"))
     task_class = payload.get("task_class")
     role = payload.get("work_role") or ""
@@ -2867,7 +2869,7 @@ def _rate_offering(payload: dict, rating: str):
     if bandit is None:
         return {"ok": True, "applied_to_offering": False}
     learn = f"{task_class}@{role}" if role else task_class
-    bandit.update(learn, offering, 1.0 if rating == "good" else 0.0, weight=SWARM_VERDICT_WEIGHT)
+    bandit.update(learn, offering, 1.0 if rating == "good" else 0.0, weight=weight)
     app.state.metrics.inc("waypost_feedback_total", kind=f"verdict_{rating}")
     return {"ok": True, "applied_to_offering": True, "learn_class": learn}
 
@@ -2895,6 +2897,12 @@ async def feedback_endpoint(payload: dict = Body(...)):
         request_id, rating, session_id=payload.get("session_id")
     )
     app.state.metrics.inc("waypost_feedback_total", kind=f"rated_{rating}")
+    if not matched and payload.get("offering") and rating in ("good", "bad"):
+        # The answer is not in the session memory, but the client says
+        # which model gave it: the rating still reaches the router.
+        by_offering = _rate_offering(payload, rating, weight=1.0)
+        if isinstance(by_offering, dict):
+            return by_offering
     return {"ok": True, "applied_to_offering": matched}
 
 
@@ -4033,6 +4041,7 @@ async def dashboard_page(request: Request):
         "top_models": top_models,
         "recent_traces": traces,
         "outcome_coverage": cov,
+        "spend_today": app.state.telemetry.spend_today(),
     }
     return HTMLResponse(render_dashboard_html(dash_payload))
 

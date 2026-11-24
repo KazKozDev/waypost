@@ -109,18 +109,29 @@ class Native:
     def ask(self, role, system, prompt, schema=None, avoid_families=None, tier_hint=None,
             prefer_model=None, tools=None, deadline_s=None, **hints):
         self.seen.append({"role": role, "system": system, "prompt": prompt, "tools": tools,
-                          "deadline_s": deadline_s})
+                          "deadline_s": deadline_s, "avoid": avoid_families, "prefer": prefer_model})
         self.budget.reserve()
         value = self.script[role].pop(0)
         return Answer(value if isinstance(value, str) else json.dumps(value), "llama", "prov/llama")
 
 
+FILLER = "\n".join(f"Navigation link {i} to other sections of the site" for i in range(800))
+PAGE = FILLER + "\nSpain inflation 2026: 2.1%"  # what a fetched page says here
+
+
+def span_of(content, needle):
+    """Evidence naming the span of a fetched text that holds needle."""
+    from waypost.swarm.documents import doc_id_of, segment_text
+    spans = segment_text(content)
+    index = next(i for i, s in enumerate(spans) if needle in s["text"])
+    return {"span_ids": [f"{doc_id_of(chr(10).join(s['text'] for s in spans))}:s{index}"]}
+
+
 @pytest.fixture(autouse=True)
 def _fake_fetch(monkeypatch):
     from waypost.swarm.tools import WorkspaceTools
-    filler = "\n".join(f"Navigation link {i} to other sections of the site" for i in range(800))
     monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda self, url, offset=0: json.dumps(
-        {"url": url, "status": 200, "content": filler + "\nSpain inflation 2026: 2.1%"}))
+        {"url": url, "status": 200, "content": PAGE}))
 
 
 def test_agents_get_functions_not_a_schema_and_see_page_excerpts(tmp_path):
@@ -188,10 +199,10 @@ OK = {"kind": "final", "answer": "VERIFIED"}
 @pytest.mark.parametrize("publication", ["board_post", "finish", "quoted_answer"])
 def test_checker_can_use_another_agents_saved_passage(tmp_path, publication):
     url, quote = "https://bde.es", "Spain inflation 2026: 2.1%"
-    claim = {"claim": "Forecast 2.1%", "evidence": [{"observation_id": "obs-2", "excerpt": quote}]}
+    claim = {"claim": "Forecast 2.1%", "evidence": [span_of(PAGE, quote)]}
     answer = _final(f"Forecast 2.1% ({url})")
     author = [{"kind": "tool", "tool": "fetch_url", "arguments": {"url": url}},
-              {"kind": "tool", "tool": "read_observation", "arguments": {"observation_id": "obs-1", "offset": 32000}}]
+              {"kind": "tool", "tool": "read_observation", "arguments": {"observation_id": "obs-1", "offset": 800}}]
     if publication == "finish":
         answer["checked_claims"] = [claim]
     elif publication == "quoted_answer":
@@ -226,7 +237,7 @@ def test_rephrased_searches_end_in_a_verified_answer(tmp_path, monkeypatch):
     backend = Native({
         "t:goal:1": [fetch, *searches, _final(answer)],
         "v:goal:1": [fetch, {**OK, "checked_claims": [{"claim": "2.1%", "evidence": [
-            {"observation_id": "obs-1", "excerpt": "Spain inflation 2026: 2.1%"}]}]}]})
+            span_of(PAGE, "Spain inflation 2026: 2.1%")]}]}]})
     state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run("Spain inflation 2026")
     assert state["status"] == "completed" and state["draft"] == answer
     wrap = [c for c in backend.seen if c["role"] == "t:goal:1"][-1]
@@ -468,6 +479,10 @@ def test_calls_are_kept_back_for_the_summary(tmp_path):
     engine.state["calls"] = 170  # 30 left, the reserve
     assert engine._in_synthesis_window() and engine._task_left(src) <= 0
     assert engine._task_left(goal) > 0
+    # Its checker still runs: a delivered source is not thrown away unverified...
+    assert engine._task_left(src, checking=True) > 0
+    engine.state["calls"] = 190  # ...until only the summary's own calls are left
+    assert engine._task_left(src, checking=True) <= 0
 
 
 def test_only_the_goal_and_its_combiner_use_the_reserve(tmp_path):
@@ -596,13 +611,14 @@ def test_only_disputed_forecast_returns_to_checker(tmp_path, monkeypatch):
 
     urls = ["https://forecast.test/2026", "https://forecast.test/2027"]
     passages = ["2026 annual average 2.1%", "2027 annual average 1.9%"]
-    wrong = "2027 annual average 2.9%"
+    # A wrong figure can no longer be attached to a span that lacks it (the
+    # code checks); what a checker still disputes is a figure put on the wrong year.
+    wrong = "2028 annual average 1.9%"
     monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda self, url, offset=0: json.dumps(
         {"status": 200, "url": url, "content": passages[urls.index(url)]}))
 
     def claim(text, n, obs, **kw):
-        return {"claim": text, "entry_id": n, "evidence": [{"observation_id": obs,
-                "excerpt": passages[n-1]}], **kw}
+        return {"claim": text, "entry_id": n, "evidence": [span_of(passages[n-1], passages[n-1])], **kw}
 
     def read(n):
         return {"kind": "tool", "tool": "read_board_source", "arguments": {"entry_id": n}}
@@ -747,3 +763,68 @@ def test_a_checker_objects_in_its_verdict_not_by_addressing_the_author(tmp_path)
     assert "comments" not in state["board"][0] and not state["tasks"]["goal"].get("inbox")
     refused = state["records"]["v:goal:1"]["history"][1]["observation"]
     assert "error" in refused and "PROBLEMS verdict" in refused
+
+
+def test_an_agent_opening_page_after_page_writes_up_at_the_step_limit(tmp_path, monkeypatch):
+    """Live: every new page reset the idle count, so a source agent never
+    stalled and spent all 40 steps; the board needed its figure at 15."""
+    from waypost.swarm.excerpt import RESEARCH_WRAP_STEPS
+    from waypost.swarm.tools import WorkspaceTools
+
+    monkeypatch.setattr(WorkspaceTools, "_fetch_url", lambda self, url, offset=0: json.dumps(
+        {"url": url, "status": 200, "content": f"Spain inflation 2026: 2.1% ({url})"}))
+    pages = [{"kind": "tool", "tool": "fetch_url", "arguments": {"url": f"https://bde.es/{i}"}}
+             for i in range(RESEARCH_WRAP_STEPS)]
+    answer = "Spain inflation 2026: 2.1% (https://bde.es/0)"
+    backend = Native({
+        "t:goal:1": [*pages, _final(answer)],
+        "v:goal:1": [pages[0], {**OK, "checked_claims": [{"claim": "2.1%", "evidence": [
+            span_of("Spain inflation 2026: 2.1% (https://bde.es/0)", "2.1%")]}]}]})
+    state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run("Spain inflation 2026")
+    calls = [c for c in backend.seen if c["role"] == "t:goal:1"]
+    assert len(calls) == RESEARCH_WRAP_STEPS + 1
+    assert [s["function"]["name"] for s in calls[-1]["tools"]] == ["finish"]
+    assert f"used {RESEARCH_WRAP_STEPS} research steps" in json.dumps(calls[-1])
+    assert len(calls[-2]["tools"]) > 1  # before the limit it keeps its tools
+    assert state["status"] == "completed" and state["draft"] == answer
+
+
+def test_a_single_offered_function_is_required_not_optional(tmp_path):
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"finish_reason": "tool_calls", "message": {
+            "content": None, "tool_calls": [{"type": "function", "function": {
+                "name": "finish", "arguments": '{"answer": "2.1%"}'}}]}}],
+            "router": {"provider": "groq", "model": "openai/gpt-oss-20b"}})
+
+    finish = [s for s in tool_specs(set(), swarm=True, read_only=False) if s["function"]["name"] == "finish"]
+    _llm(tmp_path, handler, tools=finish).run("go")
+    assert sent["tool_choice"] == {"type": "function", "function": {"name": "finish"}}
+
+
+def test_a_model_that_will_not_write_up_hands_the_write_up_to_another_family(tmp_path):
+    """Live: Ollama's and Cloudflare's layers ignored the required finish;
+    the agent asked for one more search and the task ended unconfirmed."""
+    from waypost.swarm.excerpt import RESEARCH_WRAP_STEPS
+    from waypost.swarm.tools import WorkspaceTools
+
+    monkeypatch_fetch = lambda self, url, offset=0: json.dumps(  # noqa: E731
+        {"url": url, "status": 200, "content": f"Spain inflation 2026: 2.1% ({url})"})
+    WorkspaceTools._fetch_url, original = monkeypatch_fetch, WorkspaceTools._fetch_url
+    try:
+        pages = [{"kind": "tool", "tool": "fetch_url", "arguments": {"url": f"https://bde.es/{i}"}}
+                 for i in range(RESEARCH_WRAP_STEPS)]
+        answer = "Spain inflation 2026: 2.1% (https://bde.es/0)"
+        backend = Native({
+            "t:goal:1": [*pages, pages[0], _final(answer)],
+            "v:goal:1": [pages[0], {**OK, "checked_claims": [{"claim": "2.1%", "evidence": [
+                span_of("Spain inflation 2026: 2.1% (https://bde.es/0)", "2.1%")]}]}]})
+        state = SwarmEngine(tmp_path, SwarmConfig(engine="swarm"), backend.factory).run("Spain inflation 2026")
+    finally:
+        WorkspaceTools._fetch_url = original
+    refused, retried = [c for c in backend.seen if c["role"] == "t:goal:1"][-2:]
+    assert refused["prefer"] == "prov/llama" and not refused["avoid"]
+    assert retried["avoid"] == ["llama"] and retried["prefer"] is None
+    assert state["status"] == "completed" and state["draft"] == answer

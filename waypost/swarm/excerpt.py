@@ -18,6 +18,10 @@ import re
 
 WEB_EXCERPT_LIMIT = 6000
 RESEARCH_IDLE_STEPS = 6
+# Research steps after which an agent that has read sources writes up what it
+# has. A new page resets the idle count, so an agent opening page after page
+# never stalled: one used all 40 steps on a source the board needed in 15.
+RESEARCH_WRAP_STEPS = 20
 _WORD = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
 _NUMBER = re.compile(r"\b(?:19|20)\d{2}\b|\d+[.,]\d+\s*%?|\d+\s*%")
 
@@ -45,6 +49,8 @@ def page_excerpt(observation: str, terms: set[str], limit: int = WEB_EXCERPT_LIM
         data = json.loads(observation)
     except (TypeError, ValueError):
         return None
+    if isinstance(data, dict) and isinstance(data.get("spans"), list):
+        return _span_excerpt(data, terms, limit)
     content = data.get("content") if isinstance(data, dict) else None
     if not isinstance(content, str) or len(content) <= limit:
         return None
@@ -72,10 +78,56 @@ def page_excerpt(observation: str, terms: set[str], limit: int = WEB_EXCERPT_LIM
     return json.dumps(data, ensure_ascii=False)
 
 
-def stalled_research_sources(history: list, terms: set[str]) -> list | None:
+def _span_excerpt(data: dict, terms: set[str], limit: int) -> str | None:
+    """A stored document's page cut to its relevant spans; each keeps its id,
+    so what the agent cites is still the document's own text."""
+    spans = data["spans"]
+    if sum(len(s.get("text", "")) for s in spans) <= limit:
+        return None
+    ranked = sorted(range(len(spans)), key=lambda i: (-_score(spans[i].get("text", ""), terms), i))
+    keep, used = set(), 0
+    for i in ranked:
+        size = len(spans[i].get("text", "")) + 24
+        if used and used + size > limit:
+            continue
+        keep.add(i)
+        used += size
+        if used >= limit:
+            break
+    data = {**data, "spans": [spans[i] for i in sorted(keep)],
+            "excerpt": f"relevant spans, {len(keep)} of {len(spans)} shown; read_observation with this "
+                       "observation_id and offset = a span index gives the spans from there"}
+    return json.dumps(data, ensure_ascii=False)
+
+
+def whole_document(observation: str, docs) -> str:
+    """A page of a stored document as all of its spans: what is relevant is
+    chosen from the document, not from the page the agent happened to open."""
+    try:
+        shown = json.loads(observation)
+    except (TypeError, ValueError):
+        return observation
+    doc = docs.get(shown.get("doc_id")) if docs is not None and isinstance(shown, dict) else None
+    if not doc:
+        return observation
+    from .documents import page
+    return json.dumps({**shown, **page(doc, 0, budget=sum(len(s["text"]) + 2000 for s in doc["spans"]))},
+                      ensure_ascii=False)
+
+
+def page_content(page: dict) -> str:
+    """What a page observation says, as text: its spans with their ids, or its content."""
+    if isinstance(page.get("spans"), list):
+        return "\n".join(f"[{s.get('id')}] {s.get('text', '')}" for s in page["spans"])
+    return page.get("content") or ""
+
+
+def stalled_research_sources(history: list, terms: set[str], min_idle: int = RESEARCH_IDLE_STEPS,
+                             docs=None) -> list | None:
     """Search snippets are leads. Count web steps since the last new source
     passage, even when the agent rephrases its query or revisits another URL.
-    Return excerpts for the write-up when the search stops making progress."""
+    Return excerpts for the write-up when the search stops making progress
+    (min_idle=0: whatever was read, for a write-up at the step limit)."""
     pages = {}
     read_sections = set()
     extracted = set()
@@ -111,21 +163,22 @@ def stalled_research_sources(history: list, terms: set[str]) -> list | None:
                 idle = 0
             continue
         if tool == "read_observation":
-            section = page.get("url"), page.get("offset", 0)
-            if section[0] and page.get("content") and section not in read_sections:
+            section = page.get("url"), page.get("from_span", page.get("offset", 0))
+            if section[0] and page_content(page) and section not in read_sections:
                 read_sections.add(section)
                 idle = 0
             continue
-        if page.get("status") != 200 or not page.get("content"):
+        if page.get("status") != 200 or not page_content(page):
             continue
-        key = (page.get("url"), page["content"])
+        key = (page.get("url"), page_content(page))
         if key not in pages:
             pages[key] = item["observation"]
             idle = 0
-    if idle < RESEARCH_IDLE_STEPS:
+    if idle < min_idle:
         return None
     excerpts = []
     for raw in list(pages.values())[-5:]:
+        raw = whole_document(raw, docs)
         page = json.loads(page_excerpt(raw, terms, limit=1200) or raw)
-        excerpts.append({"url": page.get("url"), "content": page["content"]})
+        excerpts.append({"url": page.get("url"), "content": page_content(page)})
     return excerpts

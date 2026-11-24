@@ -57,6 +57,11 @@ class SwarmConfig(StrictModel):
     # coordinator: a council decides each step (v2); pipeline: fixed phases (v1).
     engine: Literal["swarm", "coordinator", "pipeline"] = Field(
         default_factory=lambda: os.getenv("WAYPOST_SWARM_ENGINE", "swarm"))
+    # The cell path's closed choices (which token is a cell's value, which
+    # link leads to it) asked of an Ollama decision model (/v1/systemone)
+    # instead of the router. None: the router answers them as JSON.
+    decision_model: str | None = Field(default_factory=lambda: os.getenv("WAYPOST_DECISION_MODEL") or None)
+    decision_url: str = Field(default_factory=lambda: os.getenv("WAYPOST_DECISION_URL", "http://127.0.0.1:11434"))
 
 
 class Task(StrictModel):
@@ -97,8 +102,17 @@ class SubtaskSpec(StrictModel):
 
 
 class EvidenceReference(StrictModel):
-    observation_id: str = Field(min_length=1)
-    excerpt: str = Field(min_length=1, max_length=2000)
+    """Spans of a stored document (the code copies their text), or the exact
+    output of a run (observation_id + excerpt)."""
+    span_ids: list[str] = Field(default_factory=list, max_length=12)
+    observation_id: str | None = Field(default=None, min_length=1)
+    excerpt: str | None = Field(default=None, min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def one_kind(self):
+        if not self.span_ids and not (self.observation_id and self.excerpt):
+            raise ValueError("evidence needs span_ids, or observation_id with excerpt")
+        return self
 
 
 class CheckedClaim(StrictModel):
@@ -207,6 +221,13 @@ class ReviewConsensus(StrictModel):
         if not self.confirmed and self.repair is not None:
             raise ValueError("no confirmed findings means no repair plan")
         return self
+
+
+class PublisherCheck(StrictModel):
+    """The planner's one question (spec.py): organisations the request names
+    as sources that the registry does not know. Each must be written in the
+    request; the code checks."""
+    other_publishers: list[str] = Field(default_factory=list)
 
 
 class Critique(StrictModel):

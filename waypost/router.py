@@ -84,6 +84,20 @@ WEIGHTS = {
 # all collect a 429 together.
 SOFT_CONCURRENCY = 8
 
+# A model with a hard concurrency limit (a local mlx/ollama server: one
+# generation at a time) does not slow down under load, it queues: each call
+# ahead is a whole generation to wait. Five swarm agents queued on the one
+# local slot, 36 s a step, and their time ran out; the soft term above,
+# scaled by 8 and weighted 0.1 for batch work, never noticed.
+QUEUE_PENALTY = 0.6
+
+
+def queued_ahead(o: Offering, inflight: dict[str, int]) -> int:
+    """Generations a new call to o would wait for before it starts."""
+    if not o.concurrency:
+        return 0
+    return max(0, inflight.get(o.key, 0) - o.concurrency + 1)
+
 
 @dataclass
 class Candidate:
@@ -393,6 +407,7 @@ class Router:
             "burn": -w["burn"] * burn,
             "pressure": -w.get("pressure", 0.5) * pressure,
             "inflight": -w.get("inflight", 0.4) * load,
+            "queue": -QUEUE_PENALTY * queued_ahead(o, self.inflight),
             "affinity": w["affinity"] * affinity,
             "reliability": w["reliability"] * o.success_rate,
         }
@@ -666,7 +681,10 @@ class Router:
                 head = head[: max(0, limit - 1)] + local_cands[:1]
         if req.prefer_model:
             preferred = next((c for c in cands if c.offering.key == req.prefer_model), None)
-            if preferred is not None:
+            # An agent's own model leads while it can take the call; behind
+            # a queue it does not — the agent moves to a free model instead
+            # of waiting out other agents' generations.
+            if preferred is not None and not queued_ahead(preferred.offering, self.inflight):
                 head = [preferred] + [c for c in head if c.offering.key != req.prefer_model]
                 head = head[:limit]
         return self._skip_doomed_first_rungs(head)
