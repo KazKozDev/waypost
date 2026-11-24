@@ -364,6 +364,12 @@ debugging turns into guesswork.
 | GET | `/v1/discovery` | what auto-discovery found |
 | GET | `/v1/pricing` | paid or free, and how it is proven |
 | GET/POST | `/v1/jobs`, `/v1/jobs/{name}/run` | control plane |
+| GET | `/v1/capacity` | how many models could take a request of this size now |
+| POST | `/v1/chat/search` | chat with web search, as an SSE stream |
+| GET | `/v1/search/status` | whether web search is configured and running |
+| GET/POST | `/v1/swarm/runs[/{id}[/events]]` | start, list and follow swarm runs |
+| POST | `/v1/swarm/runs/{id}/messages`, `/pause`, `/interrupt`, `/resume` | steer a run |
+| POST | `/v1/feedback` | rate an answer, which feeds the bandit |
 | GET | `/metrics` | Prometheus |
 | GET | `/health` | breakers |
 
@@ -379,8 +385,29 @@ The older coordinator and pipeline engines remain available.
 Defaults bound a run to 200 LLM calls, 40 actions per agent attempt, 64 tasks
 and 1,800 seconds. Explicit configuration can override these limits.
 
+* **Native tool calls.** Agents call their tools (files, Python, web search,
+  page reads) through the model's own tool-call API. Long pages are read as
+  relevant excerpts.
+* **Shared claims.** Agents publish evidence-backed claims to one ledger that
+  every agent reads. A claim's quote is checked against the stored source.
+* **Roles, not models.** Each kind of work asks the router for a task class,
+  a tier and a thinking budget, never for a named model. The bandit learns
+  per `class@role`, and checkers' verdicts are sent to `/v1/feedback`.
+* **Capacity-driven.** A run starts as many agents as `GET /v1/capacity` says
+  models can take right now.
+* **Research as cells.** If a request asks for values of a known indicator
+  (inflation, GDP growth, unemployment) from known publishers (Banco de
+  España, ECB, European Commission, IMF, INE), code breaks it into cells:
+  indicator × entity × period × kind × publisher. A cell that no publisher
+  covers is marked infeasible before any agent starts. Code fetches the
+  documents and stores them whole, cut into spans. A model only picks the
+  span that holds each value, or says it is absent, and the answer quotes
+  those spans verbatim. Other requests use the task board. The design is in
+  [docs/swarm-target-architecture.md](docs/swarm-target-architecture.md).
+
 The **Рой** tab after Chat lets you start a task, read the live agent journal,
-send corrections, pause, interrupt and resume a run.
+send corrections, pause, interrupt and resume a run. Runs stop when the app
+closes and resume when it opens.
 
 ```bash
 pip install -e '.[swarm]'
@@ -392,6 +419,24 @@ waypost-swarm resume var/swarm/example
 Start Waypost first. All inference goes through `http://127.0.0.1:8080/v1`
 with `model=auto`. See [the swarm guide](docs/swarm.md) for topology, inputs,
 Python execution, progress checks and recovery.
+
+### Web search (optional)
+
+The chat and the swarm can search the web through an MCP search server
+(for example footnote-mcp) that runs over stdio. Waypost keeps one
+long-lived server process and offers models only three of its tools:
+`web_search`, `web_search_recent` and `web_read`. `web_read` opens only
+public URLs.
+
+```bash
+ROUTER_SEARCH_MCP_COMMAND=footnote-mcp   # empty: no search
+ROUTER_SEARCH_MAX_CALLS=3                # searches per chat answer
+```
+
+`/v1/chat/completions` stays a transparent proxy and never calls a tool.
+Search runs only in `/v1/chat/search` (the chat's search toggle) and in the
+swarm. Without the setting, the toggle says search is not configured and
+the swarm falls back to its built-in `web_search`.
 
 ```bash
 waypost                       # start the server
@@ -411,9 +456,11 @@ waypost train-head --data …   # train the L1 classifier head
 
 ## Providers and keys
 
-Free tiers only (all without a card, key by email). There are no paid
-providers in the manifest — not "disabled", but removed: keeping in the
-registry what you are forbidden to use means keeping the risk.
+Free tiers (all without a card, key by email), plus two optional flat
+subscriptions that are allowed only when you name them. Pay-per-token
+providers are not in the manifest. They are removed, not just disabled:
+keeping in the registry what you are forbidden to use means keeping the
+risk.
 
 | Provider | Key in `.env` | Where to get | Free limits |
 |---|---|---|---|
@@ -435,6 +482,24 @@ to the macOS system key store. Lookup order: environment variable →
 Keychain (`service="waypost"`, `account=NAME`).
 
 By default **only free models** are used (`ROUTER_FREE_ONLY=true`).
+
+**Subscriptions.** These are declared `free: false` at $0 a token, so
+`ROUTER_FREE_ONLY` keeps them out until you allow them by name. Once
+allowed, free providers still take easy work first, and the plan's quota
+is kept for hard work.
+
+| Provider | Key | Models |
+|---|---|---|
+| `alibaba-token-plan` (Alibaba Model Studio Token Plan) | `ALIBABA_TOKEN_PLAN_API_KEY`, a plan key (an ordinary Model Studio key is refused) | qwen4-max, qwen4-max-preview, qwen3.8-max, qwen3.8-flash |
+| `ollama-cloud` (Ollama cloud models through the local daemon) | the daemon's own sign-in | deepseek-v4-pro, kimi-k3, glm-5.3, gpt-oss:120b and others (`:cloud` tags) |
+
+```bash
+ROUTER_PAID_PROVIDERS=alibaba-token-plan,ollama-cloud
+```
+
+`ROUTER_PAID_PROVIDERS` also accepts a model pattern, such as
+`meta/*-contributor`. The router does not cap the bill, so set a spend
+limit at the provider.
 
 ### How paid vs free is decided
 
@@ -460,9 +525,11 @@ Practical consequences:
   `ROUTER_FREE_ONLY=true`; the server logs a warning at startup. The
   default used to be "free" — that is exactly how a paid model could end
   up in the plan.
-* **There are no paid providers in the manifest at all.** The first line
-  of defense is not a filter but the absence of a candidate: OpenAI,
-  xAI, DeepSeek and Fireworks are removed from `config/providers.yaml`.
+* **There are no pay-per-token providers in the manifest at all.** The
+  first line of defense is not a filter but the absence of a candidate:
+  OpenAI, xAI, DeepSeek and Fireworks are removed from
+  `config/providers.yaml`. The two subscriptions are there, but they pass
+  only through `ROUTER_PAID_PROVIDERS`.
   The lower lines stay in case a free tier stops being free.
 * **A provider that starts charging is demoted by itself.** If a
   non-zero price appears in `GET /models`, discovery marks the model paid
