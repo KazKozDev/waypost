@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64 as _b64
+import hmac
 import json
 from datetime import datetime
 import logging
@@ -796,7 +797,46 @@ class PathNormalizationMiddleware:
         await self.app(scope, receive, send)
 
 
+_LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost"}
+
+
+class RemoteTokenMiddleware:
+    """Remote clients must present ROUTER_API_TOKEN as a Bearer token.
+
+    Loopback passes untouched. Settings are read per request so a test
+    (or a reload) that swaps `settings` is honoured. With no token set,
+    a remote client is refused only when the bind is not loopback, which
+    is the only way one can arrive outside a test.
+    """
+
+    def __init__(self, app_: ASGIApp):
+        self.app = app_
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        client = (scope.get("client") or ("", 0))[0]
+        token = settings.api_token
+        if client in _LOOPBACK_CLIENTS or (
+            not token and settings.host in _LOOPBACK_CLIENTS
+        ):
+            return await self.app(scope, receive, send)
+        auth = dict(scope.get("headers") or []).get(b"authorization", b"")
+        given = auth[7:] if auth[:7].lower() == b"bearer " else b""
+        if token and hmac.compare_digest(given, token.encode()):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 1008})
+        msg = ("invalid or missing bearer token" if token
+               else "remote access needs ROUTER_API_TOKEN")
+        await JSONResponse(status_code=401, content={"error": msg})(
+            scope, receive, send)
+
+
 app = FastAPI(title="waypost", version="0.1.0", lifespan=lifespan)
+# Added first, so it sits inside CORS: preflights are answered and the
+# 401 still carries CORS headers.
+app.add_middleware(RemoteTokenMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

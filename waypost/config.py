@@ -42,6 +42,11 @@ class Settings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = 8080
+    # Bearer token for clients that are not on this machine. Loopback is
+    # always let through, so the UI and the menu bar app need nothing.
+    # Binding beyond loopback without it refuses every remote request:
+    # the provider keys live here, and an open port would lend them out.
+    api_token: str = ""
     manifest_path: Path = Path("config/providers.yaml")
     db_path: Path = Path("var/router.db")
     # Written by scripts/measure_beta.py; read by the setup page.
