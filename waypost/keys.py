@@ -14,7 +14,8 @@ from . import keychain
 _ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = _ROOT / ".env"
 
-# Curated list of providers with FREE models or FREE rate-limited tiers
+# Providers the UI manages keys for: free tiers, plus paid ones allowed by
+# ROUTER_PAID_PROVIDERS (Groq Developer, Meta contributor)
 PROVIDER_DEFS: list[dict[str, Any]] = [
     {
         "id": "groq",
@@ -88,6 +89,14 @@ PROVIDER_DEFS: list[dict[str, Any]] = [
         "base_url": "https://ollama.com/v1",
         "description": "Cloud hosting with free quotas for cloud-prefixed models",
         "doc_url": "https://ollama.com",
+    },
+    {
+        "id": "meta",
+        "name": "Meta Muse",
+        "env_var": "META_API_KEY",
+        "base_url": "https://api.meta.ai/v1",
+        "description": "Paid per token; contributor models covered by a coupon",
+        "doc_url": "https://api.meta.ai",
     },
 ]
 

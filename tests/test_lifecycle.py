@@ -147,3 +147,45 @@ def test_a_failed_canary_strips_the_declared_capability():
     )
     assert Capability.TOOLS not in o.caps
     assert Capability.JSON in o.caps
+
+
+@pytest.mark.parametrize("refusal, expected", [
+    ((429, "switch"), None),     # rate limited: the canary never ran
+    ((503, "retry"), None),      # provider hiccup: unknown
+    ((400, "fatal"), False),     # the provider rejected the feature
+])
+def test_a_refused_canary_is_not_a_missing_capability(refusal, expected):
+    """Live: the probe's canaries arrive in a burst; Mistral's ~1 rps free
+    tier answered one with 429, JSON was removed from every Mistral model,
+    and they dropped out of all JSON traffic."""
+    import asyncio
+
+    from waypost.probe import JSON_CANARY, probe_one
+    from waypost.providers.openai_compat import ProviderError, Verdict
+
+    status, verdict = refusal
+
+    class Adapter:
+        async def complete(self, o, req, timeout):
+            if req is JSON_CANARY:
+                raise ProviderError(Verdict(verdict), status, "refused")
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        async def stream(self, o, req, timeout):
+            yield b"ok"
+
+    result = asyncio.run(probe_one(Adapter(), off(is_local=True)))
+    assert result["supports_tools"] is True
+    assert result.get("supports_json") is expected
+    reg_o = off()
+    apply_to_registry(Registry([reg_o]), {reg_o.key: result})
+    assert (Capability.JSON in reg_o.caps) is (expected is not False)
+
+
+def test_capability_canaries_leave_room_for_a_reasoning_model():
+    """gpt-oss thinks before it answers: with 32 tokens Groq rejected its
+    JSON as unfinished and the probe stripped a working capability."""
+    from waypost.probe import JSON_CANARY, TOOL_CANARY
+
+    assert JSON_CANARY.max_tokens >= 256
+    assert TOOL_CANARY.max_tokens >= 256

@@ -33,9 +33,15 @@ class RunStore:
         return json.loads((self.directory / "state.json").read_text())
 
     def save(self, state: dict):
+        # Agents in other threads change the state while it is saved. With
+        # indent the json module encodes in Python, walking each live dict
+        # step by step, and an agent adding a key mid-walk raised "dictionary
+        # changed size during iteration". Without indent the C encoder takes
+        # each dict's items in one go, so the text is one consistent snapshot.
+        text = json.dumps(state, ensure_ascii=False)
         with self._lock:
             tmp = self.directory / "state.json.tmp"
-            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+            tmp.write_text(text)
             tmp.replace(self.directory / "state.json")
 
     def event(self, kind: str, **data):
@@ -51,7 +57,7 @@ class RunStore:
 
     def update_control(self, *, paused: bool | None = None,
                        interrupt: bool | None = None, message: str | None = None,
-                       take_messages: bool = False) -> dict:
+                       take_messages: bool = False, app_closed: bool | None = None) -> dict:
         """Exchange control with a running engine across processes."""
         with (self.directory / "control.lock").open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
@@ -64,6 +70,8 @@ class RunStore:
                     value["paused"] = paused
                 if interrupt is not None:
                     value["interrupt"] = interrupt
+                if app_closed is not None:
+                    value["app_closed"] = app_closed
                 if message is not None:
                     value.setdefault("messages", []).append({
                         "time": datetime.now(timezone.utc).isoformat(), "text": message})

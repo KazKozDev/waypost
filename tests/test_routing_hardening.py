@@ -221,6 +221,36 @@ async def test_deadline_leaves_room_for_the_local_fallback(db):
     assert meta.provider == "local"
 
 
+@pytest.mark.asyncio
+async def test_local_tail_runs_even_after_the_deadline(db):
+    """The deadline bounds the cloud descent, not the answer: a cloud that
+    eats the whole budget must not turn a working local model into a 502."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port != 9:
+            await asyncio.sleep(30.0)
+        await asyncio.sleep(2.0)  # the local model is slower than the budget left
+        return httpx.Response(200, json=ok_body("local"))
+
+    offerings = [cloud(f"p{i}", i + 1) for i in range(3)] + [
+        Offering(
+            provider="local",
+            model_id="q",
+            base_url="http://local:9/v1",
+            is_local=True,
+            trains_on_data=False,
+            caps=CAPS,
+            quality_score=0.4,
+        )
+    ]
+    router, executor, *_ = build(
+        handler, offerings, db, deadlines={"interactive": 1.5}, enable_hedging=False
+    )
+    _, meta = await run(router, executor)
+    assert meta.provider == "local"
+    assert executor.snapshot()["deadline_exceeded"] >= 1
+
+
 # ---------------------------------------------------------------- bandit
 
 
@@ -454,3 +484,117 @@ async def test_inflight_is_tracked_and_released(db):
     router, executor, _, _, _, _ = build(handler, [a], db)
     await asyncio.gather(*(run(router, executor, f"q{i}") for i in range(3)))
     assert executor.inflight == {}  # every entry released
+
+
+# ------------------------------------------------- limits stated in headers
+
+
+def test_a_lower_limit_a_provider_states_tightens_the_quota(db):
+    # Mistral's manifest says 30 rpm / 500k tpm; its headers say 2 / 40k.
+    o = cloud("mistral", 1, limit_rpm=30, limit_tpm=500_000)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger)
+
+    def handler(request):
+        return httpx.Response(200, json=ok_body(), headers={
+            "x-ratelimit-limit-req-minute": "2",
+            "x-ratelimit-limit-tokens-minute": "40000",
+            "x-ratelimit-remaining-req-minute": "1",
+        })
+
+    adapter = OpenAICompatAdapter(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    adapter.on_limits = g.on_headers
+    req = ChatRequest(messages=[ChatMessage(role="user", content="hi")])
+    asyncio.run(adapter.complete(o, req, 10.0))
+    buckets = ledger._buckets["mistral/m#0"]
+    assert buckets["rpm"].limit == 2
+    assert buckets["tpm"].limit == 40_000
+    assert buckets["rpd"].limit == 100  # not stated, untouched
+
+
+def test_a_higher_stated_limit_never_loosens_the_manifest(db):
+    # Groq states the Developer plan; the manifest records the free one.
+    o = cloud("groq", 1, limit_rpm=30, limit_rpd=1000, limit_tpm=8000)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger)
+    g.on_headers(o, None, {"x-ratelimit-limit-requests": "500000",
+                           "x-ratelimit-limit-tokens": "250000"})
+    buckets = ledger._buckets["groq/m#0"]
+    assert (buckets["rpm"].limit, buckets["rpd"].limit, buckets["tpm"].limit) == (30, 1000, 8000)
+
+
+def test_a_bare_requests_limit_is_read_only_where_its_window_is_known(db):
+    groq = cloud("groq", 1, limit_rpm=30, limit_rpd=1000)
+    other = cloud("other", 2, limit_rpm=30, limit_rpd=1000)
+    ledger = Ledger(db)
+    ledger.register(groq)
+    ledger.register(other)
+    g = RateGovernor(ledger)
+    g.on_headers(groq, None, {"x-ratelimit-limit-requests": "500"})
+    g.on_headers(other, None, {"x-ratelimit-limit-requests": "20"})
+    assert ledger._buckets["groq/m#0"]["rpd"].limit == 500   # Groq: per day
+    assert ledger._buckets["groq/m#0"]["rpm"].limit == 30
+    assert ledger._buckets["other/m#0"]["rpm"].limit == 30   # unknown window
+    assert ledger._buckets["other/m#0"]["rpd"].limit == 1000
+
+
+def test_a_stated_limit_is_followed_back_up_only_to_the_manifest(db):
+    o = cloud("mistral", 1, limit_rpm=30)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger)
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "2"})
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "10"})
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 10
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "90"})
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 30
+
+
+def test_429_learning_works_from_the_stated_limit_not_the_manifest(db):
+    o = cloud("mistral", 1, limit_rpm=40)
+    ledger = Ledger(db)
+    ledger.register(o)
+    g = RateGovernor(ledger, burst_threshold=2, calm_s=0.0)
+    g.on_headers(o, None, {"x-ratelimit-limit-req-minute": "8"})
+    g.on_rate_limit(o, 0)
+    g.on_rate_limit(o, 0)
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 6   # 8 × 0.75
+    for _ in range(10):
+        g._learned["mistral/m#0"].last_429 = 0.0
+        g._learned["mistral/m#0"].last_grow = 0.0
+        g.on_success(o, 0)
+    assert ledger._buckets["mistral/m#0"]["rpm"].limit == 8   # never back to 40
+
+
+def test_a_busy_one_slot_local_model_does_not_collect_a_queue(tmp_path):
+    """Five swarm agents queued on the one local slot, 36 s a step, and ran
+    out of time while free cloud models idled: a call that would wait for
+    other generations goes elsewhere, the agent's own model included."""
+    from waypost.router import queued_ahead
+    local = Offering(provider="local", model_id="big-local", base_url="http://127.0.0.1:1/v1",
+                     is_local=True, free=True, concurrency=1, quality_score=0.9,
+                     caps={Capability.TOOLS, Capability.JSON, Capability.STREAM})
+    cloud_model = Offering(provider="c", model_id="flash", base_url="http://c/v1", free=True,
+                           quality_score=0.75, limit_rpd=1000, limit_rpm=100,
+                           caps={Capability.TOOLS, Capability.JSON, Capability.STREAM})
+    ledger = Ledger(str(tmp_path / "q.db"))
+    for o in (local, cloud_model):
+        ledger.register(o)
+    inflight: dict[str, int] = {}
+    router = Router(Registry([local, cloud_model]), ledger, CircuitBreaker(), inflight=inflight,
+                    stochastic=False)
+    req = ChatRequest(messages=[ChatMessage(role="user", content="find the source")],
+                      latency_class="batch", prefer_model=local.key)
+    first = lambda: router.plan(req, classify_l0(req))[0].offering.key  # noqa: E731
+    assert first() == local.key  # free slot: the agent's own model leads
+    inflight[local.key] = 1  # another agent's generation is running
+    assert queued_ahead(local, inflight) == 1
+    assert first() == cloud_model.key
+    # A new agent with no model of its own is not sent into the queue either.
+    fresh = req.model_copy(update={"prefer_model": None})
+    assert router.plan(fresh, classify_l0(fresh))[0].offering.key == cloud_model.key
+    # Still on the ladder: it remains the last rung when the cloud fails.
+    assert local.key in [c.offering.key for c in router.plan(req, classify_l0(req))]
+    assert queued_ahead(cloud_model, {cloud_model.key: 5}) == 0  # no hard limit, no queue

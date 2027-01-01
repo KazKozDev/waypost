@@ -84,6 +84,20 @@ WEIGHTS = {
 # all collect a 429 together.
 SOFT_CONCURRENCY = 8
 
+# A model with a hard concurrency limit (a local mlx/ollama server: one
+# generation at a time) does not slow down under load, it queues: each call
+# ahead is a whole generation to wait. Five swarm agents queued on the one
+# local slot, 36 s a step, and their time ran out; the soft term above,
+# scaled by 8 and weighted 0.1 for batch work, never noticed.
+QUEUE_PENALTY = 0.6
+
+
+def queued_ahead(o: Offering, inflight: dict[str, int]) -> int:
+    """Generations a new call to o would wait for before it starts."""
+    if not o.concurrency:
+        return 0
+    return max(0, inflight.get(o.key, 0) - o.concurrency + 1)
+
 
 @dataclass
 class Candidate:
@@ -134,6 +148,7 @@ class Router:
         bandit: Bandit | None = None,
         predictor: Any | None = None,
         free_only: bool = True,
+        paid_providers: frozenset[str] = frozenset(),
         sticky_limit: int = 2048,
         latency: LatencyTracker | None = None,
         inflight: dict[str, int] | None = None,
@@ -141,13 +156,20 @@ class Router:
         neighbors: NeighborIndex | None = None,
         escalation_threshold: float = 0.5,
         escalation_trust: float = 0.6,
+        local_last: bool = False,
     ):
         self.registry = registry
+        # Local models as the fallback tail only, never the lead. Batch
+        # scoring ignores latency and charges cloud quota, so without this a
+        # slow local model wins every background call — a 27B on a laptop
+        # answering in 80-110 s while the cloud idles.
+        self.local_last = local_last
         self.ledger = ledger
         self.breaker = breaker
         self.bandit = bandit
         self.predictor = predictor
         self.free_only = free_only
+        self.paid_providers = frozenset(paid_providers)
         self.sticky_limit = sticky_limit
         self.latency = latency or LatencyTracker()
         for o in registry.all():
@@ -203,10 +225,16 @@ class Router:
         req: ChatRequest,
         p: RequestProfile,
         quality_floor: float = 0.0,
+        allow_dead: bool = False,
     ) -> bool:
         if not o.usable:
             return False
-        if self.free_only and not o.free:
+        # The last probe found it dead (402, 404, auth): quarantine only
+        # comes after a second dead probe a day later, and until then it
+        # took ladder rungs from live models on every request.
+        if o.dead_streak and not o.is_local and not allow_dead:
+            return False
+        if not o.may_spend(self.free_only, self.paid_providers):
             return False
         # Pure admission check. Taking the half-open probe token here — as
         # allows() used to — spent it during *planning*, on candidates that
@@ -284,6 +312,20 @@ class Router:
             return False
         return True
 
+    def capacity(self, tokens: int = 6000, tools: bool = True) -> list[Offering]:
+        """The offerings that could take a request of this size right now,
+        by the checks a real plan makes: policy, breaker, quota, caps."""
+        from .classify import classify_l0
+        from .schemas import ChatMessage
+
+        probe = {"type": "function", "function": {"name": "probe", "parameters": {"type": "object"}}}
+        req = ChatRequest(messages=[ChatMessage(role="user", content="capacity")],
+                          max_tokens=1536, tools=[probe] if tools else None)
+        profile = classify_l0(req)
+        profile.est_output_tokens = min(1536, tokens)
+        profile.est_input_tokens = max(0, tokens - profile.est_output_tokens)
+        return [o for o in self.registry.usable() if self._passes(o, req, profile)]
+
     # ------------------------------------------------------------- score
     def _score(
         self,
@@ -334,9 +376,9 @@ class Router:
         quality = o.quality_for(p.task_class)
         if self.bandit is not None:
             if self.stochastic:
-                quality = self.bandit.sample(p.task_class, o.key, quality)
+                quality = self.bandit.sample(p.learn_class, o.key, quality)
             else:
-                quality = self.bandit.quality(p.task_class, o.key, quality)
+                quality = self.bandit.quality(p.learn_class, o.key, quality)
         if self.predictor:
             quality = self.predictor.predict_p_pass(
                 o, p, embedding=embedding, prior=quality, max_trust=0.9
@@ -365,6 +407,7 @@ class Router:
             "burn": -w["burn"] * burn,
             "pressure": -w.get("pressure", 0.5) * pressure,
             "inflight": -w.get("inflight", 0.4) * load,
+            "queue": -QUEUE_PENALTY * queued_ahead(o, self.inflight),
             "affinity": w["affinity"] * affinity,
             "reliability": w["reliability"] * o.success_rate,
         }
@@ -445,7 +488,7 @@ class Router:
             # paid model cannot be called even explicitly, otherwise the
             # rule stops being a rule. Fall through to the auto-plan
             # (free only).
-            if self.free_only and not o.free:
+            if not o.may_spend(self.free_only, self.paid_providers):
                 return self._auto_plan(req, p, limit, prefix=prefix)
             # An explicitly requested model is the user's will. But the
             # local fallback is still appended next.
@@ -540,17 +583,24 @@ class Router:
         quality_floor: float = 0.0,
         prefix: str | None = None,
     ) -> list[Candidate]:
-        def survivors(floor: float) -> list[Candidate]:
+        def survivors(floor: float, allow_dead: bool = False) -> list[Candidate]:
             return [
                 self._score(o, req, p, prefix)
                 for o in self.registry.all()
-                if self._passes(o, req, p, floor)
+                if self._passes(o, req, p, floor, allow_dead=allow_dead)
                 and (min_tier is None or TIER_ORDER[o.tier] >= TIER_ORDER[min_tier])
             ]
 
+        # A caller-given floor means an escalation (plan_escalated); the
+        # predictor's pre-emptive raise below does not.
+        escalating = min_tier is not None
         # Pre-empt a likely escalation: raising the floor before the call
         # is cheaper than the cheap model plus the escalation after it.
-        if min_tier is None:
+        if req.tier_hint:
+            # The caller knows the step: score against that tier, and do
+            # not pre-empt it upward from similar-looking prompts.
+            p = p.model_copy(update={"tier": Tier(req.tier_hint)})
+        elif min_tier is None:
             predicted = self.predicted_tier(p)
             if TIER_ORDER[predicted] > TIER_ORDER[p.tier]:
                 min_tier = predicted
@@ -560,8 +610,45 @@ class Router:
             # The quality floor is a preference, not a ban: if nobody
             # fits it, a weak candidate is better than a refusal.
             cands = survivors(0.0)
-        cands.sort(key=lambda c: c.score, reverse=True)
-        cloud_cands = _diversify([c for c in cands if not c.offering.is_local])
+        if not cands:
+            # Nothing alive: a probe-dead model may have come back.
+            cands = survivors(0.0, allow_dead=True)
+        avoid = set(req.avoid_families or ())
+        # Money goes where it buys something. A paid model (a pay-per-token
+        # key, a coupon) leads only for a hard task — tier L, thinking asked
+        # for, an escalation to L. For the rest it waits behind every free
+        # candidate as a fallback: a coupon spent on "name three colors"
+        # is a coupon not there for the migration script.
+        spend_last = not self._worth_paying(req, p, min_tier)
+
+        def paid(c: Candidate) -> bool:
+            o = c.offering
+            return spend_last and not o.free and not o.is_local and not o.spend_first
+
+        # A flat-rate model marked spend_first (a subscription already paid
+        # for) leads an easy task outright: its idle capacity is lost, the
+        # free quotas behind it are the reserve. Not for code — a code
+        # specialist answers that better — and not on an escalation, where
+        # leading again would repeat the answer that just failed its check.
+        lead_flat = spend_last and not escalating and p.task_class != "code"
+
+        def leads(c: Candidate) -> bool:
+            return lead_flat and c.offering.spend_first
+
+        def order(c: Candidate) -> tuple[bool, bool, bool, float]:
+            # A family that already answered goes last, not away.
+            return (
+                model_family(c.offering.model_id) in avoid,
+                paid(c),
+                not leads(c),
+                -c.score,
+            )
+
+        cands.sort(key=order)
+        cloud = [c for c in cands if not c.offering.is_local]
+        cloud_cands = _diversify([c for c in cloud if not paid(c)]) + _diversify(
+            [c for c in cloud if paid(c)]
+        )
         local_cands = [c for c in cands if c.offering.is_local]
 
         # The ladder is ordered by expected value (score), not by hosting:
@@ -570,14 +657,44 @@ class Router:
         # ladder ends with one — the free, always-available last rung.
         if req.profile == "privacy_only":
             head = (local_cands + cloud_cands)[:limit]
-        else:
-            merged = sorted(
-                cloud_cands + local_cands, key=lambda c: c.score, reverse=True
+        elif self.local_last and cloud_cands:
+            # Local stays behind the cloud — but not behind a family that
+            # already answered: asked for a new opinion, a live local model
+            # of a new family beats repeating an old one.
+            def heard(c: Candidate) -> bool:
+                return model_family(c.offering.model_id) in avoid
+
+            fresh_local = [c for c in local_cands if not heard(c)]
+            ordered = (
+                [c for c in cloud_cands if not heard(c)]
+                + fresh_local[:1]
+                + [c for c in cloud_cands if heard(c)]
+                + ([] if fresh_local else local_cands[:1])
             )
+            head = ordered[:limit]
+            if local_cands and not any(c.offering.is_local for c in head):
+                head = head[: max(0, limit - 1)] + local_cands[:1]
+        else:
+            merged = sorted(cloud_cands + local_cands, key=order)
             head = merged[:limit]
             if local_cands and not any(c.offering.is_local for c in head):
                 head = head[: max(0, limit - 1)] + local_cands[:1]
+        if req.prefer_model:
+            preferred = next((c for c in cands if c.offering.key == req.prefer_model), None)
+            # An agent's own model leads while it can take the call; behind
+            # a queue it does not — the agent moves to a free model instead
+            # of waiting out other agents' generations.
+            if preferred is not None and not queued_ahead(preferred.offering, self.inflight):
+                head = [preferred] + [c for c in head if c.offering.key != req.prefer_model]
+                head = head[:limit]
         return self._skip_doomed_first_rungs(head)
+
+    @staticmethod
+    def _worth_paying(req: ChatRequest, p: RequestProfile, min_tier: Tier | None) -> bool:
+        if req.thinking_mode:
+            return True
+        tier = p.tier if min_tier is None or TIER_ORDER[p.tier] >= TIER_ORDER[min_tier] else min_tier
+        return tier is Tier.L
 
     def plan_escalated(
         self, req: ChatRequest, p: RequestProfile, min_tier: Tier, limit: int = 4

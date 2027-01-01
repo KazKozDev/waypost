@@ -184,7 +184,7 @@ def cmd_models(args: argparse.Namespace) -> None:
     free_only = st.free_only and not getattr(args, "all", False)
     hidden = 0
     for o in sorted(reg.all(), key=lambda x: (x.provider, x.tier.value)):
-        if free_only and not o.free:
+        if not o.may_spend(free_only, st.paid_provider_set):
             hidden += 1
             continue
         mark = " (local)" if o.is_local else ""

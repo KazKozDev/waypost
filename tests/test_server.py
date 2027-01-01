@@ -359,6 +359,58 @@ def test_stream_preflight_preserves_chunks_and_adds_done(client, monkeypatch):
     assert r.text.count("data: [DONE]") == 1
 
 
+def _stream_with_tail_done(chunks):
+    async def stream(req, profile, plan, meta):
+        meta.model, meta.provider, meta.billing = "big", "cloud", "free"
+        for c in chunks:
+            yield c
+    return stream
+
+
+# The last tokens, the usage event and [DONE] arrive in one raw chunk; the
+# mark is also split across two chunks in the second case.
+_TAIL_CASES = [
+    [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}\n\ndata: [DONE]\n\n'],
+    [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DO', b'NE]\n\n'],
+]
+
+
+@pytest.mark.parametrize("chunks", _TAIL_CASES)
+def test_stream_route_event_comes_before_done_when_asked(client, monkeypatch, chunks):
+    import waypost.server as srv
+
+    monkeypatch.setattr(srv.app.state.executor, "stream", _stream_with_tail_done(chunks))
+    r = client.post(
+        "/v1/chat/completions",
+        headers={"X-Waypost-Meta": "1"},
+        json={"model": "auto", "stream": True,
+              "messages": [{"role": "user", "content": "hello"}]},
+    )
+    body = r.text
+    assert body.count('"content":"hi"') == 1
+    assert body.count("data: [DONE]") == 1
+    assert body.index('"object": "waypost.route"') < body.index("data: [DONE]")
+    assert body.rstrip().endswith("data: [DONE]")
+    if b"usage" in chunks[0]:
+        assert '"usage"' in body.split('"waypost.route"')[0]
+
+
+@pytest.mark.parametrize("chunks", _TAIL_CASES)
+def test_stream_without_meta_header_is_byte_for_byte_upstream(client, monkeypatch, chunks):
+    """An OpenAI SDK client never sees the extra event."""
+    import waypost.server as srv
+
+    monkeypatch.setattr(srv.app.state.executor, "stream", _stream_with_tail_done(chunks))
+    r = client.post(
+        "/v1/chat/completions",
+        json={"model": "auto", "stream": True,
+              "messages": [{"role": "user", "content": "hello"}]},
+    )
+    assert b"waypost.route" not in r.content
+    if chunks is _TAIL_CASES[0]:
+        assert r.content == b"".join(chunks)
+
+
 def test_responses_stream_translates_text_events(client, monkeypatch):
     import waypost.server as srv
 
@@ -420,9 +472,12 @@ def test_chat_html_endpoints(client):
         assert r.status_code == 200
         assert "text/html" in r.headers["content-type"]
         assert "Waypost — Chat" in r.text
-        assert "How can I help you today?" in r.text
+        # The empty state is the router's status, not a generic hero.
+        assert "Router status" in r.text
         assert "--accent:" in r.text
-        assert "claude-header" in r.text
+        assert "prefers-color-scheme: dark" in r.text
+        assert "app-sidebar" in r.text
+        assert 'id="mode-select"' in r.text
 
 
 def test_models_and_stats_html_rendering(client):

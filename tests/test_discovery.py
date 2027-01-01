@@ -12,11 +12,10 @@ def test_manifest_loads_all_providers():
     reg = Registry.from_manifest("config/providers.yaml")
     providers = {o.provider for o in reg.all()}
     assert {
-        "mlx",
+        "local",
         "openrouter",
         "groq",
         "nvidia",
-        "cerebras",
         "mistral",
         "gemini",
     } <= providers
@@ -264,3 +263,183 @@ async def test_discover_ollama_cloud_provider():
     m2 = registry.get("ollama/cloud/gpt-oss:120b")
     assert m2 is not None
     assert m2.is_local is False
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_cloud_ollama_keeps_only_the_manifest_models():
+    """discover: false — the pool is the hand-picked manifest list, not
+    whatever ollama.com's catalog lists today."""
+    pinned = Offering(provider="ollama", model_id="cloud/gemma4:31b",
+                      base_url="https://ollama.com/v1", api_key_env="K", discover=False)
+    registry = Registry([pinned])
+    adapter = FakeAdapter([{"id": "gemma4:31b"}, {"id": "kimi-k2.7-code"}])
+    r = await discover_provider(adapter, registry, pinned)
+    assert r["added"] == []
+    assert [o.key for o in registry.all()] == ["ollama/cloud/gemma4:31b"]
+
+
+def test_manifest_discover_flag_reaches_the_offering(tmp_path):
+    manifest = tmp_path / "p.yaml"
+    manifest.write_text("providers:\n  - name: ollama\n    base_url: https://ollama.com/v1\n"
+                        "    discover: false\n    models:\n      - id: cloud/gemma4:31b\n")
+    [o] = Registry.from_manifest(manifest).all()
+    assert o.discover is False and o.wire_model_id == "gemma4:31b"
+
+
+@pytest.mark.asyncio
+async def test_a_discovered_cloud_ollama_model_waits_for_its_probe():
+    seed = Offering(provider="ollama", model_id="cloud/gemma4:31b",
+                    base_url="https://ollama.com/v1", api_key_env="K")
+    registry = Registry([seed])
+    await discover_provider(FakeAdapter([{"id": "gemma4:31b"}, {"id": "new-model:70b"}]), registry, seed)
+    new = registry.get("ollama/cloud/new-model:70b")
+    assert new is not None and new.lifecycle == "candidate" and new not in registry.usable()
+
+
+@pytest.mark.asyncio
+async def test_a_local_runtime_too_busy_to_answer_stays_in_routing():
+    # Ollama loading a 21 GB model answers /models a minute late. That is a
+    # busy runtime, not a missing one; a refused connection still removes it.
+    import httpx
+
+    class SlowAdapter:
+        async def list_models(self, o, timeout=30.0):
+            raise httpx.ReadTimeout("loading")
+
+    class DownAdapter:
+        async def list_models(self, o, timeout=30.0):
+            raise httpx.ConnectError("refused")
+
+    local = Offering(provider="local", model_id="qwen", base_url="http://127.0.0.1:11434/v1",
+                     is_local=True, runtime_available=True)
+    registry = Registry([local])
+    busy = await discover_provider(SlowAdapter(), registry, local)
+    assert busy["status"] == "busy"
+    assert local.usable is True
+    await discover_provider(DownAdapter(), registry, local)
+    assert local.usable is False
+
+
+def _groq():
+    paid = Offering(provider="groq", model_id="gpt-oss-20b", base_url="https://g/v1",
+                    list_prices=True, limit_rpd=1000, limit_tpm=8000)
+    plain = Offering(provider="groq", model_id="allam-2-7b", base_url="https://g/v1",
+                     list_prices=True, limit_rpd=7000, limit_tpm=6000)
+    return paid, plain, Registry([paid, plain])
+
+
+LISTED = [{"id": "gpt-oss-20b", "pricing": {"prompt": "0.000000075", "completion": "0.0000003"}},
+          {"id": "allam-2-7b"}]
+
+
+@pytest.mark.asyncio
+async def test_a_list_price_is_paid_until_the_key_shows_the_free_plan():
+    paid, plain, registry = _groq()
+    await discover_provider(FakeAdapter(LISTED), registry, paid)
+    assert paid.free is False  # fail-closed: the plan is not known yet
+    # Any model of the provider shows the account's plan, even a free one.
+    registry.note_plan(plain, {"rpd": 7000, "tpm": 6000})
+    assert paid.free is True and paid.free_source == "plan"
+    # The next discovery sees the same list price and leaves it free.
+    await discover_provider(FakeAdapter(LISTED), registry, paid)
+    assert paid.free is True
+
+
+@pytest.mark.asyncio
+async def test_paid_plan_limits_make_list_priced_models_paid_for_good():
+    paid, plain, registry = _groq()
+    await discover_provider(FakeAdapter(LISTED), registry, paid)
+    registry.note_plan(paid, {"rpd": 1000, "tpm": 8000})
+    assert paid.free is True
+    registry.note_plan(paid, {"rpd": 500_000, "tpm": 250_000})  # Developer
+    assert paid.free is False and plain.free is False
+    registry.note_plan(paid, {"rpd": 1000, "tpm": 8000})  # another key, free
+    assert paid.free is False
+
+
+def test_a_provider_without_list_prices_ignores_stated_limits():
+    o = Offering(provider="mistral", model_id="m", base_url="https://m/v1",
+                 limit_rpm=30, free=False, free_source="api")
+    registry = Registry([o])
+    assert registry.note_plan(o, {"rpm": 2}) == []
+    assert o.free is False
+
+
+def _groq_keyed(monkeypatch, *keys):
+    for i, k in enumerate(keys):
+        monkeypatch.setenv("WP_TEST_GROQ" + ("" if i == 0 else f"_{i + 1}"), k)
+    o = Offering(provider="groq", model_id="gpt-oss-20b", base_url="https://g/v1",
+                 api_key_env="WP_TEST_GROQ", list_prices=True,
+                 limit_rpd=1000, limit_tpm=8000)
+    return o, Registry([o])
+
+
+@pytest.mark.asyncio
+async def test_a_free_plan_survives_a_restart(tmp_path, monkeypatch):
+    """Live: after every restart discovery read Groq's list prices and every
+    Groq model was paid until a chat call happened to reach Groq."""
+    from waypost.plans import PlanStore
+
+    db = tmp_path / "r.db"
+    PlanStore(db).record("groq", "gsk_one", True)  # the previous run
+    o, registry = _groq_keyed(monkeypatch, "gsk_one")
+    PlanStore(db).restore(registry)  # startup, before discovery
+    await discover_provider(FakeAdapter(LISTED), registry, o)
+    assert o.free is True
+
+
+@pytest.mark.asyncio
+async def test_an_unseen_key_is_not_assumed_free(tmp_path, monkeypatch):
+    from waypost.plans import PlanStore
+
+    db = tmp_path / "r.db"
+    PlanStore(db).record("groq", "gsk_one", True)
+    o, registry = _groq_keyed(monkeypatch, "gsk_one", "gsk_new")
+    PlanStore(db).restore(registry)
+    await discover_provider(FakeAdapter(LISTED), registry, o)
+    assert o.free is False  # the new key may pay: paid beats free
+
+
+def test_a_paid_plan_is_remembered_and_the_key_is_not_stored(tmp_path, monkeypatch):
+    import sqlite3
+
+    from waypost.plans import PlanStore
+
+    db = tmp_path / "r.db"
+    PlanStore(db).record("groq", "gsk_secret", False)
+    o, registry = _groq_keyed(monkeypatch, "gsk_secret")
+    PlanStore(db).restore(registry)
+    assert o.free is False and o.free_source == "plan"
+    dump = "\n".join(sqlite3.connect(db).iterdump())
+    assert "gsk_secret" not in dump
+
+
+def test_cloudflare_takes_its_account_id_from_the_environment(monkeypatch):
+    """Cloudflare's URL carries the account ID; until it is set the provider
+    is out of the pool, like a provider without a key."""
+    from waypost import keychain
+    monkeypatch.setattr(keychain, "get", lambda name: None)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "t")
+    offline = [o for o in Registry.from_manifest("config/providers.yaml").all()
+               if o.provider == "cloudflare"]
+    assert offline and not any(o.usable for o in offline)
+
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "abc123")
+    cf = [o for o in Registry.from_manifest("config/providers.yaml").all() if o.provider == "cloudflare"]
+    assert all(o.usable and o.free and not o.trains_on_data for o in cf)
+    assert {o.base_url for o in cf} == {"https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1"}
+    glm = next(o for o in cf if o.model_id == "@cf/zai-org/glm-4.7-flash")
+    assert Capability.TOOLS in glm.caps
+
+
+@pytest.mark.asyncio
+async def test_an_empty_model_list_retires_nothing():
+    """A host without a real /models must not lose its models one by one."""
+    provider = Offering(provider="cloudflare", model_id="@cf/x", base_url="http://x/v1",
+                        api_key_env="K")
+    registry = Registry([provider])
+    for _ in range(10):
+        r = await discover_provider(FakeAdapter([]), registry, provider)
+    assert r["gone"] == [] and r["missing"] == []
+    assert registry.all()[0].lifecycle != "quarantine"

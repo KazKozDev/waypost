@@ -29,3 +29,49 @@ def _isolated_settings(monkeypatch):
         if name.startswith("ROUTER_") and name != "ROUTER_ENV_FILE":
             monkeypatch.delenv(name, raising=False)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolated_swarm_memory(monkeypatch, tmp_path):
+    """Swarm memory lives next to the run directories. Every test's
+    tmp_path shares one parent, so without this the lessons of one test
+    would steer the plans and model choices of the next."""
+    from waypost.swarm.engine import SwarmEngine
+
+    path = tmp_path / "swarm-memory.jsonl"
+    monkeypatch.setattr(SwarmEngine, "_memory_path", lambda self: path)
+
+
+@pytest.fixture(autouse=True)
+def _no_swarm_retry_pause(monkeypatch):
+    """Retrying a failed model call pauses in production; tests need the
+    retries, not the waiting."""
+    from waypost.swarm.engine import SwarmEngine
+
+    monkeypatch.setattr(SwarmEngine, "RETRY_BACKOFF_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _no_swarm_outage_pause(monkeypatch):
+    from waypost.swarm.engine import SwarmEngine
+
+    monkeypatch.setattr(SwarmEngine, "OUTAGE_BACKOFF_S", 0.0)
+    monkeypatch.setattr(SwarmEngine, "MODEL_OUTAGE_BACKOFF_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _swarm_engine_default(monkeypatch, request):
+    """The suite written for v1 exercises the fixed phases; v2 tests ask for
+    the coordinator explicitly (engine="coordinator")."""
+    monkeypatch.setenv("WAYPOST_SWARM_ENGINE", "pipeline")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_paused_providers(tmp_path):
+    """Providers paused on the developer's Providers page must not make
+    their models vanish from the suite's pools."""
+    from waypost import paused
+
+    paused.configure(tmp_path / "paused_providers.json")
+    yield
+    paused.configure(tmp_path / "paused_providers.json")

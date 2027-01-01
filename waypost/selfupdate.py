@@ -60,7 +60,8 @@ class SwapResult:
 
 
 def check_invariants(
-    fresh: list[Offering], current: list[Offering], *, free_only: bool = True
+    fresh: list[Offering], current: list[Offering], *, free_only: bool = True,
+    paid_providers: frozenset[str] = frozenset(),
 ) -> tuple[bool, str]:
     """Would this pool still be able to serve traffic?
 
@@ -103,7 +104,7 @@ def check_invariants(
         if had and not has:
             return False, f"lost every {cap}-capable offering"
 
-    if free_only and (paid := [o for o in usable_next if not o.free]):
+    if paid := [o for o in usable_next if not o.may_spend(free_only, paid_providers)]:
         return False, f"free_only violated by {paid[0].key}"
 
     return True, ""
@@ -119,6 +120,7 @@ class RegistryReloader:
         build: Callable[[], list[Offering]],
         success_rate: Callable[[], tuple[int, float]],
         free_only: bool = True,
+        paid_providers: frozenset[str] = frozenset(),
         observe_window_s: float = OBSERVE_WINDOW_S,
         history_depth: int = 3,
         on_swap: Callable[[list[Offering]], None] | None = None,
@@ -127,6 +129,7 @@ class RegistryReloader:
         self.build = build
         self.success_rate = success_rate
         self.free_only = free_only
+        self.paid_providers = frozenset(paid_providers)
         self.observe_window_s = observe_window_s
         self.history_depth = history_depth
         # Called with the new pool right after a swap: the ledger has to
@@ -151,7 +154,9 @@ class RegistryReloader:
         current = self.registry.all()
         fresh = self.registry.carry_over(self.build())
 
-        ok, reason = check_invariants(fresh, current, free_only=self.free_only)
+        ok, reason = check_invariants(
+            fresh, current, free_only=self.free_only, paid_providers=self.paid_providers
+        )
         if not ok:
             self._emit("rejected", reason=reason, version=self.registry.version)
             return SwapResult(False, self.registry.version, reason)

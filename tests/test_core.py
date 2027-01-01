@@ -99,6 +99,22 @@ def test_429_blocks_even_with_remaining_quota(db):
     assert not led.can_afford(o, 10)
 
 
+def test_block_holds_for_an_offering_without_limits(db):
+    """A retired model (404 -> 24 h block) with no declared limits used to
+    have no bucket to hold the block, so it was retried on every request."""
+    led = Ledger(db)
+    o = offering(limit_rpm=None, limit_rpd=None, limit_tpm=None)
+    led.register(o)
+    assert led.can_afford(o, 10)
+    led.penalize(o, retry_after_s=86400)
+    assert not led.can_afford(o, 10)
+    assert led.pressure(o) == 1.0
+    assert led.snapshot()["p/m"] == {}
+    revived = Ledger(db)
+    revived.register(o)
+    assert not revived.can_afford(o, 10)
+
+
 # ---------------------------------------------------------------- breaker
 
 
@@ -260,7 +276,8 @@ def test_free_only_excludes_paid_models(db):
     assert not any(c.offering.provider == "paid" for c in plan)
 
     r.free_only = False
-    plan2 = r.plan(req(), classify_l0(req()))
+    hard = req(tier_hint="L")  # an easy task would keep paid behind free
+    plan2 = r.plan(hard, classify_l0(hard))
     assert plan2[0].offering.provider == "paid"  # the paid one wins on score
 
 
@@ -275,6 +292,34 @@ def test_explicit_paid_model_refused_under_free_only(db):
     assert plan, "a plan of free ones must remain"
     assert all(c.offering.free for c in plan)
     assert not any(c.offering.provider == "paid" for c in plan)
+
+
+def test_paid_provider_allowance_lets_only_that_provider_through(db):
+    """Groq key moved to the pay-per-token Developer plan on purpose:
+    ROUTER_PAID_PROVIDERS=groq lets Groq's paid models in, and only those."""
+    groq = offering("groq", "big", quality_score=0.95, free=False)
+    other = offering("paid", "huge", quality_score=0.99, free=False)
+    free = offering("free", "small", quality_score=0.5, free=True)
+    r, _ = _router([groq, other, free], db)
+    r.free_only = True
+    r.paid_providers = frozenset({"groq"})
+    hard = req(tier_hint="L")  # an easy task would keep paid behind free
+    plan = r.plan(hard, classify_l0(hard))
+    assert plan[0].offering.provider == "groq"
+    assert not any(c.offering.provider == "paid" for c in plan)
+    explicit = r.plan(req("сделай", model="huge"), classify_l0(req("сделай")))
+    assert not any(c.offering.provider == "paid" for c in explicit)
+
+
+def test_paid_allowance_by_model_pattern():
+    """The Meta coupon covers contributor models only: the rest of Meta's
+    catalog stays out even though it is the same provider and key."""
+    allow = frozenset({"meta/*-contributor"})
+    covered = offering("meta", "muse-spark-1.3-contributor", free=False)
+    full_price = offering("meta", "muse-spark-1.3", free=False)
+    assert covered.may_spend(True, allow)
+    assert not full_price.may_spend(True, allow)
+    assert full_price.may_spend(False, allow)
 
 
 def test_task_specific_quality_routes_by_task(db):
@@ -489,3 +534,194 @@ def test_best_scoring_local_leads_the_ladder(db):
 
     assert plan[0].offering.provider == "ollama"
     assert plan[0].score >= plan[1].score
+
+
+def test_ollama_cloud_marker_is_not_sent_upstream():
+    """ollama.com 404s on 'cloud/gpt-oss:20b'; it knows 'gpt-oss:20b'."""
+    from waypost.prefix import build_payload
+    from waypost.schemas import ChatRequest
+
+    o = offering(name="ollama", model="cloud/gpt-oss:20b")
+    req = ChatRequest(model="auto", messages=[{"role": "user", "content": "hi"}])
+    assert o.key == "ollama/cloud/gpt-oss:20b"
+    assert build_payload(req, o)["model"] == "gpt-oss:20b"
+    assert offering(name="openrouter", model="cloud/x").wire_model_id == "cloud/x"
+
+
+def test_402_switches_instead_of_stopping_the_ladder():
+    from waypost.providers.openai_compat import Verdict, classify_error
+
+    body = '{"error":{"message":"this model is not included in your free usage"}}'
+    err = classify_error(402, body)
+    assert err.verdict is Verdict.SWITCH
+    assert err.retry_after_s >= 3600
+
+
+def test_local_ollama_does_not_think_unless_asked():
+    """qwen3.x on local Ollama thinks by default: 18 s instead of 0.9 s, and
+    on long tasks a truncated reply after 15 minutes."""
+    from waypost.prefix import build_payload
+    from waypost.schemas import ChatRequest
+
+    msgs = [{"role": "user", "content": "hi"}]
+    local = offering(name="local", model="qwen3.8:27b-mlx", is_local=True)
+    cloud = offering(name="ollama", model="cloud/gpt-oss:120b")
+    assert build_payload(ChatRequest(messages=msgs), local)["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in build_payload(
+        ChatRequest(messages=msgs, thinking_mode=True), local)
+    assert "reasoning_effort" not in build_payload(ChatRequest(messages=msgs), cloud)
+
+
+def test_payment_required_mentioning_quota_is_a_long_block():
+    from waypost.providers.openai_compat import Verdict, classify_error
+    body = ('{"message":"Payment required to access this resource. Visit your billing tab.",'
+            '"type":"payment_required_error","param":"quota","code":"payment_required"}')
+    err = classify_error(402, body)
+    assert err.verdict is Verdict.SWITCH and err.retry_after_s >= 3600
+
+
+def test_offering_reasoning_effort_is_sent_unless_thinking_is_asked():
+    """Meta Muse reasons before every reply: the manifest's minimal effort
+    cut a one-word answer from 233 reasoning tokens to 41."""
+    from waypost.prefix import build_payload
+
+    o = offering("meta", "muse", reasoning_effort="minimal")
+    plain = ChatRequest(messages=[{"role": "user", "content": "hi"}])
+    assert build_payload(plain, o)["reasoning_effort"] == "minimal"
+    thinking = ChatRequest(messages=[{"role": "user", "content": "hi"}], thinking_mode=True)
+    assert "reasoning_effort" not in build_payload(thinking, o)
+    assert "reasoning_effort" not in build_payload(plain, offering("groq", "x"))
+
+
+def test_manifest_reasoning_effort_reaches_meta_models():
+    from waypost.config import Settings
+
+    reg = Registry.from_manifest(Settings().manifest_path)
+    assert reg.get("meta/muse-spark-1.3-contributor").reasoning_effort == "minimal"
+
+
+def test_paid_offering_cost_from_manifest_price_and_billing_label():
+    o = offering("meta", "muse", free=False, price_in=0.10e-6, price_out=0.20e-6,
+                 billing_note="coupon")
+    assert o.billing() == "coupon"
+    assert o.estimate_cost(1_000_000, 500_000) == pytest.approx(0.20)
+    assert offering("groq", "x", free=False).estimate_cost(10, 10) is None
+    assert offering("free", "x", free=True).estimate_cost(10, 10) == 0.0
+    o.set_prices({"prompt": 0.000000075, "completion": 0.0000003})
+    assert o.price_out == pytest.approx(3e-7)
+
+
+def test_manifest_price_is_per_million_tokens():
+    from waypost.config import Settings
+
+    o = Registry.from_manifest(Settings().manifest_path).get("meta/muse-spark-1.3-contributor")
+    assert o.price_in == pytest.approx(0.10e-6) and o.billing() == "coupon"
+
+
+def test_list_prices_survive_a_registry_rebuild():
+    """Groq's prices come from /models; a hot reload rebuilt from the
+    manifest must not leave its answers unpriced until the next discovery."""
+    live = Registry([offering("groq", "m", free=False)])
+    live.get("groq/m").set_prices({"prompt": 1e-7, "completion": 3e-7})
+    fresh = live.carry_over([offering("groq", "m", free=False)])
+    assert fresh[0].price_out == pytest.approx(3e-7)
+    pinned = live.carry_over([offering("groq", "m", free=False, price_in=5e-7, price_out=9e-7)])
+    assert pinned[0].price_in == pytest.approx(5e-7)
+
+
+def _spend_router(db):
+    coupon = offering("meta", "muse-contributor", tier=Tier.L, quality_score=0.95,
+                      free=False, billing_note="coupon")
+    free = offering("gemini", "flash", tier=Tier.M, quality_score=0.6, free=True)
+    r, _ = _router([coupon, free], db)
+    r.free_only = False
+    return r
+
+
+def test_easy_task_does_not_spend_the_coupon_first(db):
+    """Live: Auto sent "name three primary colors" to the Meta coupon model,
+    which outscored every free one. A paid model is a fallback for easy
+    work, not the lead."""
+    r = _spend_router(db)
+    plan = r.plan(req("назови три основных цвета"), classify_l0(req("назови три основных цвета")))
+    assert [c.offering.provider for c in plan] == ["gemini", "meta"]
+
+
+@pytest.mark.parametrize("kw", [{"tier_hint": "L"}, {"thinking_mode": True}])
+def test_hard_task_may_lead_with_the_paid_model(db, kw):
+    r = _spend_router(db)
+    q = req("спроектируй миграцию схемы", **kw)
+    plan = r.plan(q, classify_l0(q))
+    assert plan[0].offering.provider == "meta"
+
+
+def test_ollama_cloud_names_are_recognised_by_their_suffix():
+    """Ollama names cloud models glm-5.3:cloud / gpt-oss:120b-cloud; read as
+    local they would get the local tail's treatment."""
+    from waypost.registry import is_cloud_ollama_model
+
+    assert is_cloud_ollama_model("glm-5.3:cloud")
+    assert is_cloud_ollama_model("gpt-oss:120b-cloud")
+    assert is_cloud_ollama_model("cloud/kimi-k3")
+    assert not is_cloud_ollama_model("qwen3.6:35b-mlx")
+
+
+def test_ollama_cloud_subscription_is_paid_at_zero_per_token():
+    from waypost.config import Settings
+
+    reg = Registry.from_manifest(Settings().manifest_path)
+    assert reg.get("ollama-cloud/deepseek-v4.1-flash:1017-cloud").spend_first
+    o = reg.get("ollama-cloud/glm-5.3:cloud")
+    assert not o.spend_first
+    assert not o.is_local and o.usable
+    assert o.billing() == "subscription" and o.estimate_cost(1000, 1000) == 0.0
+    assert not o.may_spend(True) and o.may_spend(True, frozenset({"ollama-cloud"}))
+
+
+def test_spend_first_model_leads_easy_tasks_ahead_of_free_ones(db):
+    """The subscription's light model leads an easy task even when a free
+    one scores higher: flat-rate capacity left idle is lost, free quotas
+    are the reserve. The heavy subscription model still waits."""
+    flash = offering("ollama-cloud", "flash", tier=Tier.M, quality_score=0.6,
+                     free=False, spend_first=True)
+    heavy = offering("ollama-cloud", "pro", tier=Tier.L, quality_score=0.95, free=False)
+    free = offering("gemini", "flash", tier=Tier.M, quality_score=0.9, free=True)
+    r, _ = _router([flash, heavy, free], db)
+    r.free_only = False
+    r.stochastic = False
+    q = req("назови три основных цвета")
+    assert [c.offering.key for c in r.plan(q, classify_l0(q))] == [
+        "ollama-cloud/flash", "gemini/flash", "ollama-cloud/pro"]
+
+
+def test_spend_first_does_not_lead_code_or_an_escalation(db):
+    """Code goes to whoever scores best for it; an escalation must not put
+    first again the model whose answer just failed its check."""
+    flash = offering("ollama-cloud", "flash", tier=Tier.M, quality_score=0.6,
+                     free=False, spend_first=True)
+    free = offering("gemini", "flash", tier=Tier.M, quality_score=0.9, free=True)
+    r, _ = _router([flash, free], db)
+    r.free_only = False
+    r.stochastic = False
+    code = req("напиши функцию на python, которая разворачивает связный список")
+    p = classify_l0(code)
+    assert p.task_class == "code"
+    assert r.plan(code, p)[0].offering.key == "gemini/flash"
+    easy = req("назови три основных цвета")
+    assert r.plan_escalated(easy, classify_l0(easy), Tier.M)[0].offering.key == "gemini/flash"
+
+
+def test_spend_first_still_leads_when_the_predictor_raises_the_tier(db):
+    """A pre-emptive raise S→M is not an escalation: nothing has failed
+    yet, and the flat-rate model is an M — it still leads."""
+    flash = offering("ollama-cloud", "flash", tier=Tier.M, quality_score=0.6,
+                     free=False, spend_first=True)
+    free = offering("gemini", "flash", tier=Tier.M, quality_score=0.9, free=True)
+    r, _ = _router([flash, free], db)
+    r.free_only = False
+    r.stochastic = False
+    r.predicted_tier = lambda p, floor=None: Tier.M
+    q = req("назови три основных цвета")
+    p = classify_l0(q)
+    assert p.tier is Tier.S
+    assert r.plan(q, p)[0].offering.key == "ollama-cloud/flash"

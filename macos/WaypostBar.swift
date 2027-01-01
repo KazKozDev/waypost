@@ -23,11 +23,20 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
     static let shared = AppWindowController()
     private var window: NSWindow?
     private var webView: WKWebView?
+    private var requestedPage: URLRequest?
+    private var pageNavigation: WKNavigation?
+    private var retriesRemaining = 0
+
+    private func loadPage(_ request: URLRequest, in webView: WKWebView) {
+        requestedPage = request
+        retriesRemaining = 15
+        pageNavigation = webView.load(request)
+    }
 
     func show(url: URL, title: String = "Waypost") {
         let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         if let win = window, let wv = webView {
-            wv.load(req)
+            loadPage(req, in: wv)
             win.title = title
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -60,7 +69,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.uiDelegate = self
         wv.navigationDelegate = self
-        wv.load(req)
         self.webView = wv
 
         let win = NSWindow(
@@ -81,6 +89,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         self.window = win
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        loadPage(req, in: wv)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -88,6 +97,31 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
     }
 
     // MARK: - WKNavigationDelegate
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let navigation, navigation === pageNavigation, let request = requestedPage else { return }
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        let canRetry = failure.domain == NSURLErrorDomain &&
+            [NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut].contains(failure.code)
+        if canRetry && retriesRemaining > 0 {
+            retriesRemaining -= 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak webView] in
+                guard let self, let webView, self.pageNavigation === navigation,
+                      self.window?.isVisible == true else { return }
+                self.pageNavigation = webView.load(request)
+            }
+            return
+        }
+        pageNavigation = nil
+        webView.loadHTMLString("""
+            <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+            <body style="font: 16px -apple-system; margin: 48px">
+            <h1>Waypost could not load</h1>
+            <p>Check the server status in the menu bar, then choose Open Waypost again.</p>
+            </body>
+            """, baseURL: nil)
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -115,6 +149,40 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
             NSWorkspace.shared.open(url)
         }
         return nil
+    }
+
+    // Without these WKWebView silently answers confirm() with "no" and drops alert().
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        guard let win = self.window else {
+            completionHandler(alert.runModal() == .alertFirstButtonReturn)
+            return
+        }
+        alert.beginSheetModal(for: win) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        guard let win = self.window else {
+            alert.runModal()
+            completionHandler()
+            return
+        }
+        alert.beginSheetModal(for: win) { _ in completionHandler() }
     }
 
     func webView(
@@ -225,37 +293,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateIcon() {
+        // Template image: macOS paints it white/black like its neighbours.
+        // State shows as opacity — solid when running, faded otherwise.
         let st = server.state
-        let mode = server.lastMode
-        let symbol = st == .running ? "circle.fill"
-                   : st == .starting ? "circle.dashed"
-                   : "circle"
-
-        let color: NSColor
-        if st == .running {
-            if mode == "local" {
-                color = .systemGreen
-            } else if mode == "cloud" {
-                color = .systemBlue
-            } else {
-                color = .systemOrange // Auto / Smart router
-            }
-        } else if st == .starting {
-            color = .systemOrange
-        } else if st == .failed {
-            color = .systemRed
-        } else {
-            color = .systemGray
-        }
-
-        let image = NSImage(
-            systemSymbolName: symbol, accessibilityDescription: "waypost")
-        image?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
-        // tint
-        let tinted = image?.tinted(color)
-        status.button?.image = tinted
-        status.button?.image?.isTemplate = false
+        let alpha: CGFloat = st == .running ? 1 : st == .starting ? 0.6 : 0.35
+        status.button?.image = NSImage.waypostMark(alpha: alpha)
+        status.button?.toolTip = "Waypost — " + (st == .running ? "running (\(server.lastMode))"
+            : st == .starting ? "starting" : st == .failed ? "failed" : "stopped")
     }
 
     // --- actions ---
@@ -291,16 +335,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// Light tint of an SF Symbol.
+// Menu-bar mark: the logo's cross with a slot cut into each arm.
 private extension NSImage {
-    func tinted(_ color: NSColor) -> NSImage {
-        let img = copy() as! NSImage
-        img.lockFocus()
-        color.set()
-        NSRect(origin: .zero, size: img.size).fill(
-            using: .sourceAtop)
-        img.unlockFocus()
-        return img
+    static func waypostMark(alpha: CGFloat) -> NSImage {
+        let side: CGFloat = 18, arm: CGFloat = 6.4, inset: CGFloat = 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
+            let mid = side / 2, len = side - 2 * inset
+            NSColor.black.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: NSRect(x: inset, y: mid - arm / 2, width: len, height: arm),
+                         xRadius: 1.4, yRadius: 1.4).fill()
+            NSBezierPath(roundedRect: NSRect(x: mid - arm / 2, y: inset, width: arm, height: len),
+                         xRadius: 1.4, yRadius: 1.4).fill()
+            guard let ctx = NSGraphicsContext.current else { return true }
+            ctx.compositingOperation = .clear
+            let slot: CGFloat = 1.3, slotLen: CGFloat = 3.2, edge = inset + 1.2
+            for r in [NSRect(x: mid - slot / 2, y: side - edge - slotLen, width: slot, height: slotLen),
+                      NSRect(x: mid - slot / 2, y: edge, width: slot, height: slotLen),
+                      NSRect(x: edge, y: mid - slot / 2, width: slotLen, height: slot),
+                      NSRect(x: side - edge - slotLen, y: mid - slot / 2, width: slotLen, height: slot)] {
+                NSBezierPath(rect: r).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "waypost"
+        return image
     }
 }
 

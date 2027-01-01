@@ -85,7 +85,7 @@ def build_payload(
 ) -> dict[str, Any]:
     """Provider request body: router extensions stripped, block order
     stabilized, cache points placed."""
-    payload = req.provider_payload(o.model_id)
+    payload = req.provider_payload(o.wire_model_id)
     if payload.get("messages"):
         payload["messages"] = order_messages(payload["messages"])
     payload = apply_cache_points(payload, o)
@@ -100,6 +100,16 @@ def build_payload(
     if "ollama" in o.provider.lower() or (o.is_local and "mlx" not in o.provider.lower()):
         num_predict = payload.get("max_tokens") or o.max_output or 4096
         payload["options"] = {**payload.get("options", {}), "num_predict": num_predict}
+
+    if o.is_local and "mlx" not in o.provider.lower() and not getattr(req, "thinking_mode", False):
+        # Local Ollama models (qwen3.x) think by default. Unasked-for
+        # thinking is the local tail's whole cost: 18 s instead of 0.9 s for
+        # a one-line answer, and on long tasks it ate the entire token
+        # budget and returned a truncated reply after 15 minutes.
+        payload["reasoning_effort"] = "none"
+
+    if o.reasoning_effort and not getattr(req, "thinking_mode", False):
+        payload["reasoning_effort"] = o.reasoning_effort
 
     if getattr(req, "thinking_mode", False):
         if "mlx" in o.provider.lower():

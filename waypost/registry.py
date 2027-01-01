@@ -12,18 +12,28 @@ it is small, and the hot path must not hit the database.
 """
 from __future__ import annotations
 
+import fnmatch
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-from . import keychain, pricing
+from . import keychain, paused, pricing
 from .schemas import Capability, Tier
 
 log = logging.getLogger("waypost.registry")
+
+
+def local_models_allowed() -> bool:
+    """ROUTER_ENABLE_LOCAL_MODELS=false keeps the router off every engine on
+    this machine: none is polled, none is sent a request, whether it came
+    from the manifest or from discovery."""
+    value = os.environ.get("ROUTER_ENABLE_LOCAL_MODELS", "true")
+    return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
 @dataclass
@@ -57,6 +67,12 @@ class Offering:
     free: bool = True
     free_source: str = pricing.Source.MANIFEST.value
     free_detail: str = ""
+    # The provider's /models prices are a paid plan's list prices that a
+    # free-plan key is never billed (Groq). Such a model counts as free
+    # only while the key's stated limits are within the manifest's, which
+    # records the free plan: None = not seen yet, so paid (fail-closed).
+    list_prices: bool = False
+    plan_free: bool | None = None
 
     # Limits. None = unlimited (a local model).
     limit_rpm: int | None = None
@@ -78,8 +94,21 @@ class Offering:
             return self.quality[task_class]
         return self.quality_score
 
+    def may_spend(self, free_only: bool, paid_providers: frozenset[str] = frozenset()) -> bool:
+        """May the router call it? Free always; paid only with free_only off
+        or when the user chose to pay for it: an entry names the provider
+        ("groq": a key moved to a pay-per-token plan) or a model pattern
+        ("meta/*-contributor": only the models a coupon covers)."""
+        if self.free or not free_only:
+            return True
+        key = self.key
+        return any(p == self.provider or fnmatch.fnmatchcase(key, p) for p in paid_providers)
+
     weight: float = 1.0  # manual preference multiplier
     enabled: bool = True
+    # False: the provider's models are exactly the manifest's — discovery
+    # does not add what its /models lists. For a pool chosen by hand.
+    discover: bool = True
 
     # Lifecycle. An offering is not simply present or absent: a model that
     # answered 403 once may be back in an hour, and a model discovery
@@ -114,6 +143,43 @@ class Offering:
     # generations at once contend for memory, not speed.
     concurrency: int | None = None
 
+    # Sent as reasoning_effort unless the request asks for thinking
+    # (thinking_mode). For cloud models that always reason first (Meta
+    # Muse: ~230 reasoning tokens for a one-word reply, 41 at "minimal").
+    reasoning_effort: str | None = None
+
+    # USD per token, from the manifest (price: {in, out} per 1M) or from
+    # the provider's /models list prices. None = not known.
+    price_in: float | None = None
+    price_out: float | None = None
+    # How a paid model is paid for, as the UI should say it: "coupon" for
+    # a credit the user holds (manifest billing:), else plain "paid".
+    billing_note: str = ""
+    # A paid model cheap enough to compete with free ones on easy tasks
+    # (a flat subscription's light model); other paid models wait behind
+    # every free candidate unless the task is hard.
+    spend_first: bool = False
+
+    def billing(self) -> str:
+        if self.is_local:
+            return "local"
+        if self.free:
+            return "free"
+        return self.billing_note or "paid"
+
+    def estimate_cost(self, prompt_tokens: int | None, completion_tokens: int | None) -> float | None:
+        """tokens × list price; completion tokens already include reasoning."""
+        if self.free or self.is_local:
+            return 0.0
+        if self.price_in is None or self.price_out is None:
+            return None
+        return (prompt_tokens or 0) * self.price_in + (completion_tokens or 0) * self.price_out
+
+    def set_prices(self, prices: dict[str, float]) -> None:
+        """/models list prices in the OpenRouter shape (USD per token)."""
+        if "prompt" in prices and "completion" in prices:
+            self.price_in, self.price_out = prices["prompt"], prices["completion"]
+
     def set_pricing(self, verdict: "pricing.Verdict") -> bool:
         """Apply a paidness verdict. True if the status changed.
 
@@ -128,9 +194,37 @@ class Offering:
         self.free_detail = verdict.detail
         return (was_free, was_source) != (self.free, self.free_source)
 
+    def note_plan(self, on_free_plan: bool) -> bool:
+        """Apply what the key's stated limits say about its plan. True if
+        the paidness changed. Leaving the free plan is final for the
+        process: one key over the free limits is enough to pay."""
+        if not self.list_prices or self.plan_free is False:
+            return False
+        self.plan_free = on_free_plan
+        if self.free_source == pricing.Source.BILLED.value:
+            return False
+        if on_free_plan and not self.free and self.free_source == pricing.Source.API.value:
+            return self.set_pricing(pricing.Verdict(
+                pricing.Cost.FREE, pricing.Source.PLAN,
+                f"list price; key states free-plan limits ({self.free_detail})"))
+        if not on_free_plan and self.free:
+            return self.set_pricing(pricing.Verdict(
+                pricing.Cost.PAID, pricing.Source.PLAN, "key states paid-plan limits"))
+        return False
+
     @property
     def key(self) -> str:
         return f"{self.provider}/{self.model_id}"
+
+    @property
+    def wire_model_id(self) -> str:
+        """The id the upstream API knows. 'cloud/' is Waypost's own marker
+        for an ollama.com-hosted model; ollama.com 404s on it."""
+        if self.provider.lower() in ("ollama", "local") and is_cloud_ollama_model(
+            self.model_id
+        ):
+            return re.sub(r"^cloud[/:\-_.]", "", self.model_id, flags=re.I)
+        return self.model_id
 
     @property
     def key_names(self) -> list[str]:
@@ -180,13 +274,19 @@ class Offering:
         every request is worse than not having the candidate at all."""
         if not self.enabled:
             return False
+        # Paused by the user on the Providers page: keeps its key, takes
+        # no traffic until resumed.
+        if paused.is_paused(self.provider):
+            return False
         # candidate: discovered but never measured. quarantine: proven
         # broken twice. Neither may serve a user request; both are still
         # in the registry so the control plane can re-check them.
         if self.lifecycle in ("candidate", "quarantine"):
             return False
-        if self.is_local and not self.runtime_available:
+        if self.is_local and not (self.runtime_available and local_models_allowed()):
             return False
+        if _ENV_REF.search(self.base_url):
+            return False  # its URL needs a value that is not set
         if self.is_local or not self.api_key_env:
             return True
         return bool(self.api_key)
@@ -204,14 +304,35 @@ def is_cloud_ollama_model(model_id: str) -> bool:
         or low == "cloud"
         or "/cloud/" in low
         or ":cloud/" in low
+        # Ollama's own names put it last: glm-5.3:cloud, gpt-oss:120b-cloud
+        or low.endswith(":cloud")
+        or low.endswith("-cloud")
     )
 
 
 _CAP_MAP = {c.value: c for c in Capability}
 
 
+_ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)\}")
+
+
+def _expand(url: str) -> str:
+    """${NAME} in a provider URL from the environment or the keychain, the
+    way keys are found: Cloudflare puts the account ID in the path. An
+    unknown name is left as it is, and the offering is not usable."""
+    return _ENV_REF.sub(lambda m: os.environ.get(m.group(1)) or keychain.get(m.group(1))
+                        or m.group(0), url)
+
+
+def _per_token(price: dict, side: str) -> float | None:
+    """Manifest prices are written per 1M tokens, as providers list them."""
+    value = price.get(side)
+    return None if value is None else float(value) / 1_000_000
+
+
 def _parse_offering(provider: dict, model: dict) -> Offering:
     caps = {_CAP_MAP[c] for c in model.get("caps", []) if c in _CAP_MAP}
+    price = {**(provider.get("price") or {}), **(model.get("price") or {})}
     limits = {**provider.get("limits", {}), **model.get("limits", {})}
     declared = model.get("free", provider.get("free"))
     verdict = pricing.classify(model["id"], declared=declared)
@@ -234,7 +355,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
     return Offering(
         provider=provider["name"],
         model_id=model["id"],
-        base_url=provider["base_url"],
+        base_url=_expand(provider["base_url"]),
         api_key_env=provider.get("api_key_env"),
         api_key_envs=list(provider.get("api_key_envs", [])),
         tier=Tier(model.get("tier", "M")),
@@ -246,6 +367,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         free=verdict.is_free,
         free_source=verdict.source.value,
         free_detail=verdict.detail,
+        list_prices=provider.get("list_prices", False),
         limit_rpm=limits.get("rpm"),
         limit_rpd=limits.get("rpd"),
         limit_tpm=limits.get("tpm"),
@@ -254,9 +376,15 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         ttft_p50_ms=model.get("ttft_p50_ms", 1500.0),
         weight=model.get("weight", 1.0),
         enabled=model.get("enabled", True),
+        discover=provider.get("discover", True),
         runtime_available=model.get("runtime_available", not is_local),
         prompt_cache=model.get("prompt_cache", provider.get("prompt_cache", "auto")),
         concurrency=model.get("concurrency", provider.get("concurrency")),
+        reasoning_effort=model.get("reasoning_effort", provider.get("reasoning_effort")),
+        price_in=_per_token(price, "in"),
+        price_out=_per_token(price, "out"),
+        billing_note=str(model.get("billing", provider.get("billing", "")) or ""),
+        spend_first=bool(model.get("spend_first", False)),
     )
 
 
@@ -277,6 +405,7 @@ LEARNED_FIELDS = (
     "dead_streak",
     "quarantined_at",
     "runtime_available",
+    "plan_free",
     "enabled",
     "weight",
     "caps",
@@ -344,6 +473,35 @@ class Registry:
                 o.runtime_available = available
                 updated += 1
         return updated
+
+    @staticmethod
+    def plan_from_limits(o: Offering, stated: dict[str, int]) -> bool | None:
+        """Within the manifest's limits (the free plan) on every limit both
+        name: True, the key is on the free plan; above any: False. None
+        when the provider is not list-priced or nothing comparable came."""
+        if not o.list_prices:
+            return None
+        declared = {"rpm": o.limit_rpm, "rpd": o.limit_rpd, "tpm": o.limit_tpm}
+        compared = [(v, lim) for n, v in stated.items() if (lim := declared.get(n))]
+        if not compared:
+            return None
+        return all(v <= limit for v, limit in compared)
+
+    def note_plan(self, o: Offering, stated: dict[str, int]) -> list[str]:
+        """A key stated its limits: its plan decides whether the provider's
+        list-priced models are free. Returns the keys that changed."""
+        on_free = self.plan_from_limits(o, stated)
+        if on_free is None:
+            return []
+        return self.apply_plan(o.provider, on_free)
+
+    def apply_plan(self, provider: str, on_free: bool) -> list[str]:
+        changed = [m.key for m in self._offerings.values()
+                   if m.provider == provider and m.note_plan(on_free)]
+        for key in changed:
+            log.warning("pricing %s: %s/plan (stated limits)", key,
+                        "free" if on_free else "paid")
+        return changed
 
     def find_by_model_id(self, model_id: str) -> Offering | None:
         """For an explicit request of a specific model bypassing the
@@ -437,6 +595,9 @@ class Registry:
                 value = getattr(old, field, None)
                 if value is not None:
                     setattr(o, field, value)
+            # List prices learned from /models (Groq); a manifest price wins.
+            if o.price_in is None and old.price_in is not None:
+                o.price_in, o.price_out = old.price_in, old.price_out
             # A billing proof outranks any later manifest claim.
             if not old.free and old.free_source == pricing.Source.BILLED.value:
                 o.free = False

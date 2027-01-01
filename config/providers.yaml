@@ -28,24 +28,35 @@
 #                  (needs a cache_control marker) | none
 #   concurrency    parallel-request cap (for a local model —
 #                  not tuning, but Mac Studio memory protection)
+#   price          { in, out } USD per 1M tokens, for paid models whose
+#                  /models has no prices; the UI shows cost and daily spend
+#   billing        how a paid model is paid, as the UI says it (coupon)
+#   spend_first    (model) a paid model cheap enough to compete with free
+#                  ones on easy tasks; other paid models wait behind them
 
 providers:
-  # ------------------------------------------------------------- MLX LM (Primary Local)
-  - name: mlx
-    base_url: http://127.0.0.1:8081/v1    # mlx_lm.server
+  # ------------------------------------------------ Ollama (Primary Local)
+  # The local tail of every ladder: when the cloud refuses, this answers.
+  # Replaced the MLX server on :8081 (scripts/mlx_runner.py), which was
+  # never running here — so the ladder had no local tail and ended in 502.
+  # Pinned to ONE model — Ollama keeps one resident, and a pool of its
+  # models would pay a full reload on every switch (see
+  # local_ollama_allowed). Not named "ollama": that is the cloud provider.
+  - name: local
+    base_url: http://127.0.0.1:11434/v1
     is_local: true
     trains_on_data: false
     free: true
     concurrency: 1
     prompt_cache: auto
     models:
-      - id: mlx-community/Qwen3.6-27B-4bit
+      - id: qwen3.6:35b-mlx
         tier: L
-        ctx_window: 32768
+        ctx_window: 131072
         max_output: 8192
         caps: [tools, json, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 450
+        quality_score: 0.8
+        ttft_p50_ms: 800
         weight: 1.0
 
   # ------------------------------------------------------------ OpenRouter
@@ -70,73 +81,102 @@ providers:
         caps: [tools, json, vision, stream]
         quality_score: 0.82
         ttft_p50_ms: 2400
-      - id: minimax/minimax-m3:free
-        tier: L
-        ctx_window: 1048576
-        caps: [tools, json, vision, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2600
-      - id: nvidia/nemotron-3-super-120b-a12b:free
-        tier: L
-        ctx_window: 262144
-        caps: [tools, json, stream]
-        quality_score: 0.83
-        ttft_p50_ms: 2500
-      - id: z-ai/glm-5.2:free
-        tier: L
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.85
-        ttft_p50_ms: 2300
-      - id: liquid/lfm-2.5-2.6b:free
-        tier: S
-        ctx_window: 65536
-        caps: [tools, json, stream]
-        quality_score: 0.50
-        ttft_p50_ms: 1200
-      - id: thinkingmachines/inkling:free
-        tier: L
-        ctx_window: 1048576
-        caps: [tools, vision, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 2800
 
   # ----------------------------------------------------------------- Groq
-  # LPU chips: the lowest TTFT. 30 RPM / 14.4k RPD.
+  # LPU chips: the lowest TTFT. Checked 2026-09-28: kimi-k2-instruct and
+  # compound(-mini) are gone from this key (404). Free plan, checked
+  # 2026-11-17 from x-ratelimit-limit-* headers (requests = per DAY,
+  # tokens = per MINUTE): 1000 RPD / 8000 TPM; allam-2-7b 7000 / 6000.
+  # The Developer plan (500K RPD / 250K TPM) is paid per token.
   - name: groq
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
     trains_on_data: true
     free: true
-    limits: { rpm: 30, rpd: 1000, tpm: 6000 }
+    # /models publishes the Developer plan's per-token prices to every key.
+    # A free-plan key is never billed, so those models count as free only
+    # while the key's stated limits are within the ones below (the free
+    # plan); stated Developer limits (500K RPD / 250K TPM) make them paid.
+    list_prices: true
+    limits: { rpm: 30, rpd: 1000, tpm: 8000 }
     models:
-      - id: moonshotai/kimi-k2-instruct
+      - id: openai/gpt-oss-120b
         tier: L
         ctx_window: 131072
+        max_output: 65536
         caps: [tools, json, stream]
-        quality_score: 0.80
-        quality: { code: 0.88, reasoning: 0.85, chat: 0.78, extraction: 0.75 }
+        quality_score: 0.82
+        quality: { code: 0.86, reasoning: 0.84, chat: 0.80, extraction: 0.78 }
         ttft_p50_ms: 300
-      - id: groq/compound
+      - id: qwen/qwen3.8-27b
         tier: M
         ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.80
+        ttft_p50_ms: 300
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: qwen/qwen3.6-27b
+        tier: M
+        ctx_window: 131072
+        max_output: 16384
         caps: [tools, json, stream]
         quality_score: 0.76
-        quality: { chat: 0.80, extraction: 0.78, code: 0.70, reasoning: 0.72 }
-        ttft_p50_ms: 250
-      - id: groq/compound-mini
-        tier: S
+        ttft_p50_ms: 400
+      - id: openai/gpt-oss-20b
+        tier: M
         ctx_window: 131072
+        max_output: 65536
         caps: [tools, json, stream]
-        quality_score: 0.55
-        quality: { chat: 0.62, extraction: 0.60, code: 0.40, reasoning: 0.42 }
-        ttft_p50_ms: 180
+        quality_score: 0.70
+        ttft_p50_ms: 200
       - id: allam-2-7b
         tier: S
-        ctx_window: 8192
+        ctx_window: 4096
         caps: [json, stream]
+        limits: { rpd: 7000, tpm: 6000 }
         quality_score: 0.45
         ttft_p50_ms: 150
+
+  # ------------------------------------------------------------ Meta Muse
+  # Settings copied from the pi agent (~/.pi/agent/models-store.json).
+  # OpenAI-compatible /chat/completions, checked 2026-11-19: tools, json
+  # mode and reasoning_effort work. Every model reasons before it answers
+  # (60-280 reasoning tokens on a one-line prompt). Paid per token
+  # (contributor: $0.10 in / $0.20 out per 1M); the key's coupon covers it,
+  # so it is declared paid and let through by ROUTER_PAID_PROVIDERS=
+  # meta/*-contributor (the coupon covers only contributor models) —
+  # when the coupon runs out the bill is real.
+  # Headers: x-ratelimit-limit-requests 150, -tokens 3M (window not stated).
+  # discover: false — /models also lists image, voice and SAM models.
+  # reasoning_effort: minimal — "pong" took 233 reasoning tokens by default,
+  # 41 at minimal; "none" is refused (400). thinking_mode requests get the
+  # provider's default instead.
+  - name: meta
+    base_url: https://api.meta.ai/v1
+    api_key_env: META_API_KEY
+    trains_on_data: true
+    free: false
+    discover: false
+    reasoning_effort: minimal
+    billing: coupon
+    price: { in: 0.10, out: 0.20 }    # USD per 1M tokens (pi's list)
+    limits: { rpm: 150 }
+    models:
+      - id: muse-spark-1.3-contributor
+        tier: L
+        ctx_window: 1048576
+        max_output: 131072
+        caps: [tools, json, vision, stream]
+        quality_score: 0.85
+        ttft_p50_ms: 3000
+      - id: muse-spark-1.2-contributor
+        tier: L
+        ctx_window: 1048576
+        max_output: 131072
+        caps: [tools, json, vision, stream]
+        quality_score: 0.82
+        ttft_p50_ms: 2300
 
   # ------------------------------------------------------------ NVIDIA NIM
   # 100+ open-weights, ~40 RPM total per key, no daily cap.
@@ -153,77 +193,84 @@ providers:
         caps: [tools, stream]
         quality_score: 0.86
         ttft_p50_ms: 1400
-      - id: nvidia/nemotron-3-super-120b-a12b
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      # Left out: kimi-k3.1-pro, minimax-m3.1-flash, step-5-preview and
+      # glm-5.3-flash time out on this key.
+      - id: nvidia/nemotron-3.5-super-vl-120b-a12b
         tier: L
-        ctx_window: 262144
+        ctx_window: 1000000
         caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 1500
-      - id: nvidia/nemotron-3-nano-30b-a3b
+        quality_score: 0.8
+        ttft_p50_ms: 900
+      - id: thinkingmachines/inkling-2-small
+        tier: L
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.8
+        ttft_p50_ms: 1700
+      - id: qwen/qwen4-35b-a3b
         tier: M
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.70
-        ttft_p50_ms: 400
-
-  # -------------------------------------------------------------- Cerebras
-  # WSE chips, 1M tokens/day, 8K context on free.
-  - name: cerebras
-    base_url: https://api.cerebras.ai/v1
-    api_key_env: CEREBRAS_API_KEY
-    trains_on_data: true
-    free: true
-    limits: { rpm: 15, rpd: 1000, tpm: 30000 }
-    models:
-      - id: gpt-oss-120b
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.82
-        quality: { code: 0.88, reasoning: 0.84, chat: 0.80, extraction: 0.78 }
-        ttft_p50_ms: 400
-      - id: llama3.1-70b
-        tier: L
         ctx_window: 131072
         caps: [tools, json, stream]
         quality_score: 0.78
-        quality: { chat: 0.80, extraction: 0.78, code: 0.72, reasoning: 0.74 }
-        ttft_p50_ms: 350
-      - id: gemma-4-31b
+        ttft_p50_ms: 1200
+      - id: nvidia/nemotron-3.5-lightning-30b-a3b
         tier: M
         ctx_window: 131072
-        caps: [tools, json, vision, stream]
-        quality_score: 0.80
-        quality: { chat: 0.82, extraction: 0.80, code: 0.74, reasoning: 0.76 }
-        ttft_p50_ms: 300
+        caps: [tools, json, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 2300
+      - id: thinkingmachines/inkling-2-mini
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.7
+        ttft_p50_ms: 600
+      - id: poolside/laguna-xs-2.1
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.7
+        ttft_p50_ms: 600
+
+  # -------------------------------------------------------------- Cerebras
+  # Removed 2026-09-28: nothing on this key answers for free — gpt-oss-120b
+  # and qwen-3.8-27b return 402 (billing required), llama3.1-70b and
+  # gemma-4-31b are archived (404). Put the section back after adding
+  # billing: base_url https://api.cerebras.ai/v1, api_key_env CEREBRAS_API_KEY.
+  # Checked again 2027-01-01: all three models it lists still return 402.
 
   # -------------------------------------------------------------- Mistral
   # Experiment plan: ~1B tokens/month, ~1 RPS. Data may go to training.
+  # Checked 2026-09-28: mistral-large is not in this tier (403), and
+  # mistral-small / mistral-medium / magistral have a limit of 0 requests
+  # per minute here (x-ratelimit-limit-req-minute: 0) — never available.
   - name: mistral
     base_url: https://api.mistral.ai/v1
     api_key_env: MISTRAL_API_KEY
     trains_on_data: true
     free: true
-    limits: { rpm: 60, tpm: 500000 }
+    limits: { rpm: 30, tpm: 500000 }
     models:
-      - id: mistral-large-latest
-        tier: L
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 1200
-      - id: mistral-small-latest
-        tier: M
-        ctx_window: 256000
-        caps: [tools, json, stream]
-        quality_score: 0.76
-        ttft_p50_ms: 800
       - id: codestral-latest
         tier: M
         ctx_window: 256000
         caps: [tools, json, stream]
         quality_score: 0.80
         ttft_p50_ms: 900
+      - id: ministral-14b-latest
+        tier: M
+        ctx_window: 256000
+        caps: [tools, json, stream]
+        quality_score: 0.68
+        ttft_p50_ms: 600
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: ministral-3b-latest
+        tier: S
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.45
+        ttft_p50_ms: 300
       - id: ministral-8b-latest
         tier: S
         ctx_window: 256000
@@ -252,6 +299,19 @@ providers:
         caps: [tools, json, vision, stream]
         quality_score: 0.78
         ttft_p50_ms: 850
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: gemini-3.5-flash-lite
+        tier: M
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 500
+      - id: gemini-3.1-flash-lite
+        tier: S
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.66
+        ttft_p50_ms: 400
       - id: gemini-flash-latest
         tier: M
         ctx_window: 1048576
@@ -261,21 +321,11 @@ providers:
 
 
   # ---------------------------------------------------------- SiliconFlow
-  # Chinese host, free DeepSeek/Qwen. 30 RPM / 60K TPM.
-  - name: siliconflow
-    base_url: https://api.siliconflow.cn/v1
-    api_key_env: SILICONFLOW_API_KEY
-    trains_on_data: true
-    free: true
-    limits: { rpm: 30, tpm: 60000 }
-    models:
-      - id: deepseek-ai/DeepSeek-R1-Distill-Qwen-7B
-        tier: S
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.55
-        quality: { reasoning: 0.70, code: 0.62, chat: 0.50, extraction: 0.55 }
-        ttft_p50_ms: 800
+  # Removed 2026-09-28: the key is rejected (401 "Token is invalid"). Put
+  # the section back with a new key: base_url https://api.siliconflow.cn/v1,
+  # api_key_env SILICONFLOW_API_KEY.
+  # 2027-01-01: the key works on the international api.siliconflow.com, but
+  # no model there is confirmed free, so it stays out.
 
   # --------------------------------------------------------------- Zhipu
   # GLM-4.7-Flash: 200K context for free, 1 concurrent request.
@@ -301,72 +351,152 @@ providers:
         quality: { chat: 0.75, extraction: 0.74, code: 0.66, reasoning: 0.70 }
         ttft_p50_ms: 1100
 
-  # -------------------------------------------------------------- Ollama
-  # Cloud Ollama hosting (ollama.com). Free tier / quotas available.
-  # Models with 'cloud/' prefix are cloud models; all other models are local.
-  - name: ollama
-    base_url: https://ollama.com/v1
-    api_key_env: OLLAMA_API_KEY
+  # ------------------------------------------------- Cloudflare Workers AI
+  # Checked 2026-11-18 on developers.cloudflare.com: OpenAI-compatible at
+  # /client/v4/accounts/<account id>/ai/v1, a bearer API token; 300 RPM for
+  # text generation; 10,000 Neurons a day free on both plans, reset at
+  # 00:00 UTC. Data page: "Cloudflare does not use Customer Content
+  # processed by Workers AI to train AI models."
+  # Free only on a Workers Free account: past the day's Neurons it fails;
+  # on Workers Paid the excess is billed ($0.011 / 1,000 Neurons).
+  # Models marked as needing paid billing (kimi, glm-5.x, deepseek-v4) are
+  # left out. The Neurons are one pool per account, not per model: at a
+  # 5k-token prompt about 45 gpt-oss-120b calls a day, or ~200 glm-4.7-flash.
+  # GET /models answers 405 here: there is no list to check models against.
+  - name: cloudflare
+    base_url: https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1
+    api_key_env: CLOUDFLARE_API_TOKEN
     trains_on_data: false
     free: true
+    limits: { rpm: 300 }
     models:
-      - id: cloud/gpt-oss:120b
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.82
-        ttft_p50_ms: 1900
-      - id: cloud/qwen3.5:397b
-        tier: L
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.85
-        ttft_p50_ms: 2000
-      - id: cloud/gemma4:31b
+      - id: "@cf/zai-org/glm-4.7-flash"
         tier: M
-        ctx_window: 262144
-        caps: [tools, json, vision, stream]
-        quality_score: 0.80
-        ttft_p50_ms: 1500
-      - id: cloud/glm-5.2
+        ctx_window: 131072
+        caps: [tools, stream]   # the catalog states multi-turn tool calling
+        quality_score: 0.76
+        ttft_p50_ms: 1200
+      - id: "@cf/openai/gpt-oss-120b"
         tier: L
-        ctx_window: 256000
+        ctx_window: 32768       # not stated in the catalog: a safe guess
+        caps: [tools, stream]   # tool call checked 2026-11-18 with a test request
+        quality_score: 0.82
+        ttft_p50_ms: 1200
+
+  # -------------------------------------------------------- Ollama Cloud
+  # Through the local Ollama daemon, signed in to the account that holds
+  # the subscription: the ":cloud" models run on ollama.com, the daemon
+  # proxies them, no key needed here. The OLLAMA_API_KEY in .env still gets
+  # 402 on ollama.com/v1 (2026-11-19) — it belongs to an account without
+  # credit, which is why this provider was removed on 2026-11-16.
+  # Checked 2026-11-19: all six answer a tool call in 0.4-1.3 s.
+  # qwen3.5:397b-cloud returned no choices, nemotron-3-super broken JSON.
+  # A flat subscription with usage limits: no per-token price, but not
+  # free either — declared paid ($0 a token) and let through by
+  # ROUTER_PAID_PROVIDERS, so easy tasks go to free providers first and
+  # the plan's quota is kept for hard ones.
+  # Not named "ollama": that name means models on this machine.
+  - name: ollama-cloud
+    base_url: http://127.0.0.1:11434/v1
+    trains_on_data: true
+    free: false
+    billing: subscription
+    price: { in: 0, out: 0 }
+    discover: false        # the daemon's /models lists local models too
+    models:
+      - id: deepseek-v4-pro:cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.88
+        ttft_p50_ms: 800
+      - id: kimi-k3:cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.87
+        ttft_p50_ms: 1300
+      - id: glm-5.3:cloud
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
         caps: [tools, json, stream]
         quality_score: 0.85
-        ttft_p50_ms: 2300
-      - id: cloud/minimax-m3
-        tier: L
-        ctx_window: 1048576
-        caps: [tools, json, vision, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2600
-      - id: cloud/kimi-k3
+        ttft_p50_ms: 600
+      - id: gpt-oss:120b-cloud
         tier: L
         ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.84
-        ttft_p50_ms: 2000
-      - id: cloud/deepseek-v4-flash:0731
-        tier: L
-        ctx_window: 131072
+        max_output: 16384
         caps: [tools, json, stream]
         quality_score: 0.82
+        ttft_p50_ms: 800
+      # The workhorse: pinned to the 10-17 snapshot (the ":cloud" alias
+      # moves). Light on the plan's usage and quick (0.5 s with a tool
+      # call), so it competes with free models on every task instead of
+      # waiting behind them like the heavy ones (spend_first).
+      - id: deepseek-v4.1-flash:1017-cloud
+        tier: M
+        ctx_window: 131072
+        max_output: 8192
+        caps: [tools, json, stream]
+        quality_score: 0.78
+        ttft_p50_ms: 500
+        spend_first: true
+      - id: glm-5.3-flash:cloud
+        tier: M
+        ctx_window: 131072
+        max_output: 8192
+        caps: [tools, json, stream]
+        quality_score: 0.74
+        ttft_p50_ms: 600
+
+  # ------------------------------------------- Alibaba Model Studio Token Plan
+  # A flat subscription (Individual Lite, paid until 2026-12-20, region
+  # Singapore). Its own plan key: an ordinary Model Studio key is refused
+  # here. Credits, not tokens: no per-token price, but a quota — declared
+  # paid ($0 a token) and let through by ROUTER_PAID_PROVIDERS, like
+  # ollama-cloud, so free providers take easy work first. Some models cost
+  # 40% fewer credits at night; qwen4-max-preview is 80% off for now.
+  # Checked 2026-11-19: all four answer a tool call (2-5 s) and JSON mode.
+  # The plan also lists deepseek-v4-pro, deepseek-v4.1-flash and glm-5.3 —
+  # left out: ollama-cloud already serves them on its own subscription.
+  # ctx_window is not stated by /models: a safe guess.
+  - name: alibaba-token-plan
+    base_url: https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+    api_key_env: ALIBABA_TOKEN_PLAN_API_KEY
+    trains_on_data: true
+    free: false
+    billing: subscription
+    price: { in: 0, out: 0 }
+    discover: false        # /models lists image, audio and video models too
+    models:
+      - id: qwen4-max
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.88
+        ttft_p50_ms: 2500
+      - id: qwen4-max-preview
+        tier: L
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.87
         ttft_p50_ms: 1800
-      - id: cloud/mistral-large-3:675b
+      - id: qwen3.8-max
         tier: L
-        ctx_window: 256000
+        ctx_window: 131072
+        max_output: 16384
         caps: [tools, json, stream]
-        quality_score: 0.84
+        quality_score: 0.85
         ttft_p50_ms: 2000
-      - id: cloud/gpt-oss:20b
+      - id: qwen3.8-flash
         tier: M
         ctx_window: 131072
+        max_output: 8192
         caps: [tools, json, stream]
-        quality_score: 0.70
-        ttft_p50_ms: 1200
-      - id: cloud/nemotron-3-nano:30b
-        tier: M
-        ctx_window: 131072
-        caps: [tools, json, stream]
-        quality_score: 0.70
-        ttft_p50_ms: 1200
+        quality_score: 0.77
+        ttft_p50_ms: 1500

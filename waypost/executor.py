@@ -201,6 +201,31 @@ def _detect_modality(req: ChatRequest) -> tuple[str, int, float, int | None]:
     return "text", 0, 0.0, None
 
 
+def step_reason(err: ProviderError | None) -> str:
+    """Why a rung refused, in words a person reads in the route ladder."""
+    if err is None:
+        return "no answer"
+    s = err.status
+    if s == 429:
+        return "rate limited"
+    if s in (408, 504):
+        return "timeout"
+    if s in (401, 403):
+        return "auth refused"
+    if s == 404:
+        return "model not found"
+    if s == 402:
+        return "payment required"
+    if s >= 500:
+        return f"server error {s}"
+    return (err.message or f"error {s}").strip()[:80]
+
+
+def add_step(meta: RouterMeta | None, key: str, ok: bool, reason: str, status: int, ms: int) -> None:
+    if meta is not None:
+        meta.ladder.append({"key": key, "ok": ok, "reason": reason, "status": status, "ms": ms})
+
+
 class Attempt:
     """The result of an attempt: either an answer or an error. Only FATAL
     escapes upward — the ladder must digest the rest."""
@@ -251,8 +276,10 @@ class Executor:
         enable_shadow: bool = True,
         shadow_budget: float = 0.05,
         shadow_timeout_s: float = 30.0,
+        registry: Any | None = None,
     ):
         self.adapter = adapter
+        self.registry = registry
         self.ledger = ledger
         self.breaker = breaker
         self.telemetry = telemetry
@@ -308,7 +335,12 @@ class Executor:
         base = self.deadlines.get(
             req.profile or "", self.deadlines.get(req.latency_class, DEFAULT_DEADLINE_S)
         )
-        return max(MIN_SLICE_S * 2, base * max(0.25, factor))
+        budget = max(MIN_SLICE_S * 2, base * max(0.25, factor))
+        if req.deadline_s is not None:
+            # The caller's own limit: no answer is worth more to it than
+            # this, so the ladder must not spend more.
+            budget = min(budget, max(MIN_SLICE_S * 2, req.deadline_s))
+        return budget
 
     # --------------------------------------------------------------- util
     ERROR_RUN_TRIGGER = 3
@@ -391,10 +423,12 @@ class Executor:
             else split_total
         )
         billed = pricing.billed_cost(body)
+        # The bill when the provider sent one; else tokens × list price
+        # (Groq and Meta send no bill) — None only when no price is known.
         actual_cost = (
             billed
             if billed is not None
-            else (0.0 if o.free or o.is_local else None)
+            else o.estimate_cost(prompt_tokens, completion_tokens)
         )
         return prompt_tokens, completion_tokens, total_tokens, actual_cost, measured
 
@@ -666,7 +700,7 @@ class Executor:
         reward, weight = quality_signal(req, body, v_ok, v_reason)
         if reward is not None:
             if self.bandit is not None:
-                self.bandit.update(profile.task_class, o.key, reward, weight=weight)
+                self.bandit.update(profile.learn_class, o.key, reward, weight=weight)
             if self.neighbors is not None and profile.embedding is not None:
                 self.neighbors.add(profile.embedding, o.key, reward, weight=weight, embedding_version=profile.embedder_version)
         outcome, outcome_source, outcome_detail = map_outcome(
@@ -735,7 +769,11 @@ class Executor:
             model=o.key,
             choices=body.get("choices", []),
             usage=usage,
-            router=RouterMeta(),
+            router=RouterMeta(
+                cost_usd=actual_cost,
+                billing=o.billing(),
+                reasoning_tokens=reasoning_tokens,
+            ),
         )
         return Attempt(response=resp, offering=o, key_index=key_index)
 
@@ -813,7 +851,7 @@ class Executor:
                     # touched — being rate limited is not being unhealthy,
                     # and counting it here used to open a live provider
                     # after four refusals.
-                    self.ledger.penalize(o, exc.retry_after_s, key_index)
+                    self._refused(o, exc, key_index)
                     break  # this key is out — try the next
                 # RETRY: 5xx, timeouts, connection errors. Health signal.
                 self.breaker.on_failure(o.provider)
@@ -830,6 +868,23 @@ class Executor:
             error=ProviderError(Verdict.SWITCH, 429, "quota exhausted", 60.0),
             offering=o,
         )
+
+    def _refused(self, o: Offering, exc: ProviderError, key_index: int) -> None:
+        """A SWITCH refusal: keep the refused offering — and whatever else
+        the refusal covers — out of the ladder for as long as it holds,
+        instead of paying a rung for the same answer on every request."""
+        self.ledger.penalize(o, exc.retry_after_s, key_index)
+        if self.registry is None:
+            return
+        if exc.scope == "free_tier":
+            for other in self.registry.find_by_provider(o.provider):
+                if other.key != o.key and other.model_id.endswith(":free"):
+                    self.ledger.penalize(other, exc.retry_after_s, key_index)
+        if exc.status == 410:
+            # Gone is the provider's own word that the model was retired —
+            # not a blip. Out of the pool now; the daily resurrection probe
+            # brings it back if it ever answers again.
+            self.registry.transition(o.key, "quarantine", "410 gone")
 
     # -------------------------------------------------------------- hedge
     @staticmethod
@@ -1042,18 +1097,27 @@ class Executor:
         deadline = time.monotonic() + budget
         meta.deadline_s = round(budget, 1)
 
+        out_of_time = False
         for i, cand in enumerate(candidates):
-            if self._left(deadline) < MIN_SLICE_S:
-                self._counters["deadline_exceeded"] += 1
-                log.warning(
-                    "DEADLINE %.1fs exhausted after %d attempts (path %s)",
-                    budget,
-                    meta.attempts,
-                    ">".join(meta.fallback_path),
-                )
-                break
+            is_local = cand.offering.is_local
+            if not is_local and self._left(deadline) < MIN_SLICE_S:
+                if not out_of_time:
+                    out_of_time = True
+                    self._counters["deadline_exceeded"] += 1
+                    log.warning(
+                        "DEADLINE %.1fs exhausted after %d attempts (path %s); "
+                        "skipping to the local tail",
+                        budget,
+                        meta.attempts,
+                        ">".join(meta.fallback_path),
+                    )
+                # The deadline bounds the cloud descent, not the answer: the
+                # local tail below still runs, or the client gets a 502 that
+                # a model on this machine could have prevented.
+                continue
             meta.attempts += 1
             meta.fallback_path.append(cand.offering.key)
+            step_t0 = time.perf_counter()
             backup = candidates[i + 1] if i + 1 < len(candidates) else None
             # The last candidate may use everything that is left; the ones
             # before it must leave room for it.
@@ -1062,18 +1126,26 @@ class Executor:
                 cand,
                 req,
                 profile,
-                backup,
+                None if is_local else backup,
                 meta,
-                deadline=deadline,
+                # Last resort: no deadline, only the per-call timeout.
+                deadline=None if is_local else deadline,
                 share=1.0 if is_last else ATTEMPT_SHARE,
             )
 
+            step_ms = int((time.perf_counter() - step_t0) * 1000)
             if res.ok and res.response is not None:
                 o = res.offering or cand.offering
+                if o.key != cand.offering.key:
+                    add_step(meta, cand.offering.key, False, "slow — backup answered first", 0, step_ms)
+                add_step(meta, o.key, True, "", 200, step_ms)
                 meta.provider = o.provider
                 meta.model = o.model_id
                 meta.key_index = res.key_index
                 meta.latency_ms = int((time.perf_counter() - started) * 1000)
+                got = res.response.router
+                meta.cost_usd, meta.billing = got.cost_usd, got.billing
+                meta.reasoning_tokens = got.reasoning_tokens
                 res.response.router = meta
                 res.response.model = o.key
 
@@ -1108,6 +1180,7 @@ class Executor:
                 return res.response
 
             last = res.error
+            add_step(meta, cand.offering.key, False, step_reason(last), last.status if last else 0, step_ms)
             if last is not None and last.verdict is Verdict.FATAL:
                 # An invalid request: the ladder will not save it, a body
                 # fix will.
@@ -1147,6 +1220,7 @@ class Executor:
             meta.attempts += 1
             meta.fallback_path.append(o.key)
             if not self.ledger.reserve(o, est, key_index):
+                add_step(meta, o.key, False, "quota taken by another replica", 429, 0)
                 continue  # another replica took the last slot
             first_byte_sent = False
             ttft_budget = self.timeout_s if o.is_local else max(25.0, self._hedge_delay(o) * 5)
@@ -1187,6 +1261,7 @@ class Executor:
                         # TTFT measured for real — the streaming path is the
                         # only place where it can be.
                         ttft_ms = int((time.perf_counter() - t0) * 1000)
+                        meta.ttft_ms = ttft_ms
                         self.latency.observe(o.key, ttft_ms)
                         log.debug(
                             "stream %s ttft=%.0fms",
@@ -1206,6 +1281,11 @@ class Executor:
                 ) = self._usage_details(o, usage_body)
                 if usage_body:
                     self._check_billed(o, usage_body)
+                details = (usage_body.get("usage") or {}).get("completion_tokens_details") or {}
+                meta.reasoning_tokens = details.get("reasoning_tokens")
+                meta.cost_usd, meta.billing = actual_cost, o.billing()
+                meta.latency_ms = int((time.perf_counter() - t0) * 1000)
+                add_step(meta, o.key, True, "", 200, meta.latency_ms)
                 self.ledger.commit(
                     o, est, total_tokens if usage_measured else est, key_index
                 )
@@ -1236,7 +1316,7 @@ class Executor:
                     if reward is not None:
                         if self.bandit is not None:
                             self.bandit.update(
-                                profile.task_class, o.key, reward, weight=weight
+                                profile.learn_class, o.key, reward, weight=weight
                             )
                         if self.neighbors is not None and profile.embedding is not None:
                             self.neighbors.add(
@@ -1323,9 +1403,11 @@ class Executor:
                 return
             except ProviderError as exc:
                 last = exc
+                add_step(meta, o.key, False, step_reason(exc), exc.status,
+                         int((time.perf_counter() - t0) * 1000))
                 self.ledger.commit(o, est, 0, key_index)
                 if exc.verdict is Verdict.SWITCH:
-                    self.ledger.penalize(o, exc.retry_after_s, key_index)
+                    self._refused(o, exc, key_index)
                     if exc.status == 429:
                         self.rate_governor.on_rate_limit(o, key_index)
                 else:

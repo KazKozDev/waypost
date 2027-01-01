@@ -82,3 +82,80 @@ def test_resume_launch_passes_current_router(tmp_path, monkeypatch):
     command = commands[0]
     assert "resume" in command
     assert command[command.index("--base-url") + 1] == "http://127.0.0.1:8080/v1"
+
+
+def test_delete_removes_run_and_stops_its_process(tmp_path, monkeypatch):
+    import os
+    service = SwarmService(tmp_path, "http://127.0.0.1:8081/v1")
+    monkeypatch.setattr(service, "_launch", lambda directory, **kwargs: None)
+    run_id = service.create("Old task")
+    directory = service.directory(run_id)
+    (directory / "process.json").write_text('{"pid": 424242}')
+    killed = []
+    monkeypatch.setattr(service, "_running", lambda d: True)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(pid))
+    service.delete(run_id)
+    assert killed == [424242] and not directory.exists()
+    assert service.list_runs() == []
+    with pytest.raises(FileNotFoundError):
+        service.delete(run_id)
+    with pytest.raises(ValueError):
+        service.delete("../../etc")
+
+
+def test_runs_work_only_while_the_app_is_open(tmp_path, monkeypatch):
+    """Closing the app stops every run with its work kept; opening it again
+    lets them go on. Runs used to outlive the app and keep working."""
+    import json
+    import subprocess
+    import sys
+
+    service = SwarmService(tmp_path, "http://127.0.0.1:8081/v1")
+
+    def run_dir(paused=False):
+        run_id = uuid.uuid4().hex
+        directory = tmp_path / run_id
+        RunStore(directory).save({"status": "running", "task": "x"})
+        (directory / "task.txt").write_text("x")
+        if paused:
+            RunStore(directory).update_control(paused=True)
+        # A runner deaf to the stop request: it has to be ended.
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                   start_new_session=True)
+        service._processes[process.pid] = process
+        (directory / "process.json").write_text(json.dumps({"pid": process.pid}))
+        return run_id, directory
+
+    working, working_dir = run_dir()
+    paused, paused_dir = run_dir(paused=True)
+    finished = uuid.uuid4().hex
+    RunStore(tmp_path / finished).save({"status": "completed", "task": "x"})
+    (tmp_path / finished / "task.txt").write_text("x")
+
+    assert sorted(service.suspend_all(grace_s=0.2)) == sorted([working, paused])
+    assert not service._running(working_dir) and not service._running(paused_dir)
+    assert RunStore(working_dir).control()["app_closed"] is True
+
+    launched = []
+    monkeypatch.setattr(service, "_launch", lambda directory, **kw: launched.append((directory.name, kw)))
+    assert sorted(service.resume_suspended()) == sorted([working, paused])
+    assert all(kw == {"resume": True} for _, kw in launched)
+    assert finished not in [name for name, _ in launched]
+    control = RunStore(working_dir).control()
+    assert control["app_closed"] is False and control["interrupt"] is False
+    assert RunStore(paused_dir).control()["paused"] is True  # a paused run stays paused
+    assert service.resume_suspended() == []  # once
+
+
+def test_full_board_returns_all_posts_and_latest_edits_for_selected_run(tmp_path):
+    service = SwarmService(tmp_path, "http://127.0.0.1:8081/v1")
+    run_id = uuid.uuid4().hex
+    store = RunStore(tmp_path / run_id)
+    board = [{"id": i, "kind": "fact", "text": str(i)} for i in range(1, 66)]
+    store.save({"task": "Research", "board": board})
+    summary = service.status(run_id)
+    assert len(summary["board"]) == 60 and summary["board_total"] == 65
+    assert service.status(run_id, full_board=True)["board"] == board
+    board[0].update(status="confirmed", comments=[{"author": "peer", "text": "Checked"}])
+    store.save({"task": "Research", "board": board})
+    assert service.status(run_id, full_board=True)["board"][0] == board[0]

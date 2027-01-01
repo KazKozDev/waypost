@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 # Latency histogram bounds: from a local model (hundreds of ms) to an
@@ -33,11 +34,29 @@ def _escape(v: str) -> str:
     return v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
 
+@dataclass
+class _Histogram:
+    """Running totals, not observations: the size does not depend on how
+    many requests have been served."""
+
+    buckets: list[int] = field(default_factory=lambda: [0] * len(LATENCY_BUCKETS_MS))
+    count: int = 0
+    total: float = 0.0
+
+    def add(self, value: float) -> None:
+        # Cumulative, as the exposition format wants them.
+        for i, bound in enumerate(LATENCY_BUCKETS_MS):
+            if value <= bound:
+                self.buckets[i] += 1
+        self.count += 1
+        self.total += value
+
+
 class Metrics:
     def __init__(self):
         self._lock = threading.Lock()
         self._counters: dict[tuple[str, tuple], float] = {}
-        self._hist: dict[tuple[str, tuple], list[float]] = {}
+        self._hist: dict[tuple[str, tuple], _Histogram] = {}
         self._gauge_sources: list[Callable[[], Iterable[tuple]]] = []
         self.started_at = time.time()
 
@@ -50,7 +69,7 @@ class Metrics:
     def observe(self, name: str, value_ms: float, **labels) -> None:
         key = (name, tuple(sorted(labels.items())))
         with self._lock:
-            self._hist.setdefault(key, []).append(value_ms)
+            self._hist.setdefault(key, _Histogram()).add(value_ms)
 
     def register_gauges(self, source: Callable[[], Iterable[tuple]]) -> None:
         """A gauge source: a function returning (name, labels, value).
@@ -65,7 +84,9 @@ class Metrics:
         lines: list[str] = []
         with self._lock:
             counters = dict(self._counters)
-            hist = {k: list(v) for k, v in self._hist.items()}
+            hist = {
+                k: (list(h.buckets), h.count, h.total) for k, h in self._hist.items()
+            }
 
         seen: set[str] = set()
         for (name, labels), value in sorted(counters.items()):
@@ -74,23 +95,20 @@ class Metrics:
                 seen.add(name)
             lines.append(f"{name}{_labels(dict(labels))} {value:g}")
 
-        for (name, labels), values in sorted(hist.items()):
+        for (name, labels), (buckets, count, total) in sorted(hist.items()):
             if name not in seen:
                 lines.append(f"# TYPE {name} histogram")
                 seen.add(name)
             base = dict(labels)
-            cumulative = 0
-            ordered = sorted(values)
-            for bound in LATENCY_BUCKETS_MS:
-                cumulative = sum(1 for v in ordered if v <= bound)
+            for bound, cumulative in zip(LATENCY_BUCKETS_MS, buckets):
                 lines.append(
                     f"{name}_bucket{_labels({**base, 'le': bound})} {cumulative}"
                 )
             lines.append(
-                f"{name}_bucket{_labels({**base, 'le': '+Inf'})} {len(ordered)}"
+                f"{name}_bucket{_labels({**base, 'le': '+Inf'})} {count}"
             )
-            lines.append(f"{name}_sum{_labels(base)} {sum(ordered):g}")
-            lines.append(f"{name}_count{_labels(base)} {len(ordered)}")
+            lines.append(f"{name}_sum{_labels(base)} {total:g}")
+            lines.append(f"{name}_count{_labels(base)} {count}")
 
         for source in self._gauge_sources:
             try:

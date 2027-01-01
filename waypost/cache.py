@@ -121,6 +121,14 @@ class ExactCache:
                 (key, json.dumps(body, ensure_ascii=False), time.time()),
             )
 
+    def purge(self) -> int:
+        """Drop expired answers. get() only removes the ones asked for again."""
+        cutoff = time.time() - self.ttl_s
+        with self._lock, self._conn() as c:
+            return c.execute(
+                "DELETE FROM cache WHERE created_at < ?", (cutoff,)
+            ).rowcount
+
     def hit_rate(self) -> float:
         total = self.stats["hit"] + self.stats["miss"]
         return self.stats["hit"] / total if total else 0.0
@@ -227,6 +235,21 @@ class SemanticCache:
         with self._lock:
             self._items.append(item)
             self._persist(item)
+
+    def purge(self) -> int:
+        """Drop expired entries from memory and from disk. Lookups already
+        skip them, but each still held its whole answer in memory."""
+        cutoff = time.time() - self.ttl_s
+        with self._lock:
+            kept = [it for it in self._items if it["created_at"] >= cutoff]
+            removed = len(self._items) - len(kept)
+            self._items = kept
+            if self._db_path:
+                with self._conn() as c:
+                    c.execute(
+                        "DELETE FROM semantic_cache WHERE created_at < ?", (cutoff,)
+                    )
+        return removed
 
     def _candidates(
         self, embedding, namespace: str, query: str, limit: int = 5

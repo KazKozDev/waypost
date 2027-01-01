@@ -42,6 +42,21 @@ class Settings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = 8080
+    # Bearer token for clients that are not on this machine. Loopback is
+    # always let through, so the UI and the menu bar app need nothing.
+    # Binding beyond loopback without it refuses every remote request:
+    # the provider keys live here, and an open port would lend them out.
+    api_token: str = ""
+    # Web pages that may call the router besides those served from this
+    # machine: comma-separated origins, e.g. https://waypost.my.ts.net
+    allowed_origins: str = ""
+
+    @property
+    def allowed_origin_set(self) -> frozenset[str]:
+        return frozenset(
+            o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()
+        )
+
     manifest_path: Path = Path("config/providers.yaml")
     db_path: Path = Path("var/router.db")
     # Written by scripts/measure_beta.py; read by the setup page.
@@ -59,6 +74,9 @@ class Settings(BaseSettings):
     # Thompson draw instead of the posterior mean when scoring: the noise
     # is what keeps a burst from stampeding onto one provider.
     stochastic_routing: bool = True
+    # Local models are the fallback tail, never the lead (see Router).
+    # False lets a local model lead when it scores best, to save quota.
+    local_last: bool = True
 
     # L1 classifier: requires `pip install model2vec` and a trained head.
     # Off by default — heuristics cover most cases.
@@ -144,6 +162,28 @@ class Settings(BaseSettings):
     # stays as a line of defense in case a free tier stops being free
     # (see waypost/pricing.py).
     free_only: bool = True
+    # Paid models free_only lets through, comma-separated: a provider name
+    # (groq — a key moved to a pay-per-token plan on purpose) or a model
+    # pattern (meta/*-contributor — only what a coupon covers). Everything
+    # else stays free-only. Set a spend limit at the provider — the router
+    # does not cap the bill.
+    paid_providers: str = ""
+
+    @property
+    def paid_provider_set(self) -> frozenset[str]:
+        return frozenset(p.strip() for p in self.paid_providers.split(",") if p.strip())
+
+    # ---- web search (MCP) -------------------------------------------
+    # The command that starts an MCP search server over stdio, e.g.
+    # footnote-mcp. Empty: no search — the chat's toggle says so and the
+    # swarm keeps its built-in web_search. The chat and the swarm use it;
+    # /v1/chat/completions never does.
+    search_mcp_command: str = ""
+    search_timeout_s: float = 15.0
+    # Each result is cut to this many characters before a model sees it.
+    search_max_chars: int = 8000
+    # Searches one chat answer may make.
+    search_max_calls: int = 3
 
     # Terminal log level: DEBUG/INFO/WARNING/ERROR.
     log_level: str = "INFO"

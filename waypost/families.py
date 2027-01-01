@@ -25,7 +25,7 @@ _FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # model from the same vendor fail on entirely different things.
     ("coder", ("coder", "codestral", "starcoder", "codellama", "code-")),
     ("deepseek", ("deepseek", "r1-distill")),
-    ("qwen", ("qwen", "qwq")),
+    ("qwen", ("qwen", "qwq", "clef")),  # clef: Cloudflare's Qwen fine-tune
     ("llama", ("llama", "nemotron")),  # nemotron is a Llama derivative
     ("gemma", ("gemma", "gemini")),
     ("mistral", ("mistral", "mixtral", "magistral", "ministral", "devstral")),

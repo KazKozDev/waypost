@@ -16,6 +16,10 @@ that disagree are worse than one that is slightly wrong.
 
 The declared limit is the ceiling: a provider that documents 30 rpm is
 never given 40, however calm it has been.
+
+Providers also state their limits in response headers. A stated limit
+below the manifest's becomes the new ceiling; one above it is ignored, so
+the manifest can only be tightened by a provider, never loosened.
 """
 from __future__ import annotations
 
@@ -29,6 +33,41 @@ from .ledger import Ledger
 from .registry import Offering
 
 log = logging.getLogger("waypost.ratelimit")
+
+
+# Header → bucket. A bare "requests" limit means per minute at OpenAI and
+# per DAY at Groq, so it is only read where its meaning is known.
+_LIMIT_HEADERS = {
+    "x-ratelimit-limit-req-minute": "rpm",        # Mistral
+    "x-ratelimit-limit-requests-minute": "rpm",
+    "x-ratelimit-limit-tokens-minute": "tpm",     # Mistral
+    "x-ratelimit-limit-req-day": "rpd",
+    "x-ratelimit-limit-requests-day": "rpd",
+    "x-ratelimit-limit-tokens": "tpm",            # Groq, OpenAI: per minute
+}
+_BARE_REQUESTS = {"groq": "rpd"}
+
+
+def limits_from_headers(provider: str, headers: Any) -> dict[str, int]:
+    """Limits a provider states for this key. Only positive integers count:
+    a 0 limit is a disabled model, which classify_error already handles."""
+    out: dict[str, int] = {}
+    if not headers:
+        return out
+    spec = dict(_LIMIT_HEADERS)
+    if provider in _BARE_REQUESTS:
+        spec["x-ratelimit-limit-requests"] = _BARE_REQUESTS[provider]
+    for header, name in spec.items():
+        value = headers.get(header)
+        if value is None:
+            continue
+        try:
+            limit = int(str(value).strip())
+        except ValueError:
+            continue
+        if limit > 0:
+            out[name] = limit
+    return out
 
 
 @dataclass
@@ -65,12 +104,19 @@ class RateGovernor:
         self.calm_s = calm_s
         self.burst_threshold = burst_threshold
         self._learned: dict[str, _Learned] = {}
+        # Limits providers stated below the manifest, per key slot.
+        self._stated: dict[str, dict[str, int]] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------ helpers
     @staticmethod
     def _slot(o: Offering, key_index: int) -> str:
         return f"{o.key}#{key_index}"
+
+    def _ceiling(self, o: Offering, key_index: int, name: str = "rpm") -> int | None:
+        declared = {"rpm": o.limit_rpm, "rpd": o.limit_rpd, "tpm": o.limit_tpm}[name]
+        stated = self._stated.get(self._slot(o, key_index), {}).get(name)
+        return min(declared, stated) if declared and stated else declared
 
     def _apply(self, o: Offering, key_index: int, st: _Learned) -> None:
         limit = max(1, int(round(st.declared_rpm * st.factor)))
@@ -94,7 +140,7 @@ class RateGovernor:
                     continue
                 with self._lock:
                     st = self._learned.setdefault(
-                        slot, _Learned(declared_rpm=o.limit_rpm)
+                        slot, _Learned(declared_rpm=self._ceiling(o, idx) or o.limit_rpm)
                     )
                     if abs(st.factor - factor) < 1e-6:
                         continue
@@ -107,12 +153,13 @@ class RateGovernor:
     def on_rate_limit(self, o: Offering, key_index: int = 0) -> None:
         """A 429 arrived. Two of them in a minute mean the declared limit
         is a fiction — shrink what we admit."""
-        declared = o.limit_rpm
-        if not declared:
-            return
         slot = self._slot(o, key_index)
         with self._lock:
+            declared = self._ceiling(o, key_index)
+            if not declared:
+                return
             st = self._learned.setdefault(slot, _Learned(declared_rpm=declared))
+            declared = st.declared_rpm
             now = time.time()
             st.last_429 = now
             st.events = [t for t in st.events if now - t < self.burst_window_s]
@@ -150,6 +197,42 @@ class RateGovernor:
             st.factor = min(1.0, st.factor * self.grow)
             self._apply(o, key_index, st)
             log.info("rate: %s recovering → factor %.2f", slot, st.factor)
+
+    def on_headers(self, o: Offering, api_key: str | None, headers: Any) -> None:
+        """A response stated this key's limits. Adopt each one that is
+        below the manifest; a stated limit above it changes nothing."""
+        if o.is_local:
+            return
+        stated = limits_from_headers(o.provider, headers)
+        if not stated:
+            return
+        key_index = 0
+        if api_key is not None:
+            for idx in range(max(1, o.key_count)):
+                if o.api_key_at(idx) == api_key:
+                    key_index = idx
+                    break
+        slot = self._slot(o, key_index)
+        with self._lock:
+            for name, limit in stated.items():
+                before = self._ceiling(o, key_index, name)
+                if not before:
+                    continue  # no bucket to tighten
+                declared = {"rpm": o.limit_rpm, "rpd": o.limit_rpd, "tpm": o.limit_tpm}[name]
+                if limit >= declared:
+                    self._stated.get(slot, {}).pop(name, None)
+                else:
+                    self._stated.setdefault(slot, {})[name] = limit
+                after = self._ceiling(o, key_index, name)
+                if after == before:
+                    continue
+                log.info("rate: %s %s limit %d → %d (stated by provider)",
+                         slot, name, before, after)
+                if name == "rpm" and (st := self._learned.get(slot)) is not None:
+                    st.declared_rpm = after
+                    self._apply(o, key_index, st)
+                else:
+                    self.ledger.set_limit(o, key_index, name, after)
 
     def factor(self, o: Offering, key_index: int = 0) -> float:
         st = self._learned.get(self._slot(o, key_index))

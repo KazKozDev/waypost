@@ -13,6 +13,13 @@ from .models import SwarmConfig
 from .store import RunStore
 
 
+def config_from_args(args) -> SwarmConfig:
+    """Flags override defaults; a config field without a flag (the
+    collective settings) keeps its default instead of crashing the run."""
+    return SwarmConfig(**{field: getattr(args, field) for field in SwarmConfig.model_fields
+                          if hasattr(args, field)})
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Autonomous Swarms agents through Waypost")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -26,22 +33,31 @@ def main(argv=None):
     run.add_argument("--model", default="auto")
     run.add_argument("--privacy", choices=["normal", "strict"], default="normal")
     run.add_argument("--concurrency", type=int, default=2)
-    run.add_argument("--max-calls", type=int, default=None, help="Optional safety cap; unlimited by default")
+    run.add_argument("--max-calls", type=int, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
     run.add_argument("--max-rounds", type=int, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-steps", type=int, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-tasks", type=int, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-seconds", type=float, default=None, help="Optional safety cap; unlimited by default")
-    run.add_argument("--max-tokens", type=int, default=4096)
-    run.add_argument("--request-timeout", type=float, default=310)
-    run.add_argument("--allow-python", action="store_true", help="Allow arbitrary Python as your OS user; this is NOT sandboxed")
+    run.add_argument("--max-steps", type=int, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
+    run.add_argument("--max-tasks", type=int, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
+    run.add_argument("--max-seconds", type=float, default=argparse.SUPPRESS, help="Safety cap; uses the bounded SwarmConfig default")
+    run.add_argument("--max-tokens", type=int, default=argparse.SUPPRESS,
+                     help="Output cap per call; uses the SwarmConfig default")
+    run.add_argument("--request-timeout", type=float, default=1500)
+    run.add_argument("--no-python", dest="allow_python", action="store_false",
+                     help="Forbid running Python (on by default, inside the OS sandbox)")
+    run.add_argument("--no-network", dest="allow_network", action="store_false",
+                     help="No internet for the swarm's code (on by default; localhost is always blocked)")
     resume = commands.add_parser("resume", help="Continue a failed/interrupted run")
     resume.add_argument("run_dir", type=Path)
     resume.add_argument("--acknowledge-interrupted-tools", action="store_true")
     resume.add_argument("--base-url", help="Waypost router to use instead of the saved one")
     status = commands.add_parser("status")
     status.add_argument("run_dir", type=Path)
+    from .hive.cli import handle_hive_args, register_hive_parser
+
+    register_hive_parser(commands)
     args = parser.parse_args(argv)
     try:
+        if args.command == "hive":
+            return handle_hive_args(args)
         if args.command == "status":
             state = RunStore(args.run_dir).load()
         elif args.command == "resume":
@@ -58,7 +74,7 @@ def main(argv=None):
             for source in args.input:
                 if not source.is_file():
                     raise ValueError(f"Not an input file: {source}")
-            config = SwarmConfig(**{field: getattr(args, field) for field in SwarmConfig.model_fields})
+            config = config_from_args(args)
             engine = SwarmEngine(directory, config)
             inputs = engine.store.workspace / "inputs"
             inputs.mkdir(exist_ok=True)

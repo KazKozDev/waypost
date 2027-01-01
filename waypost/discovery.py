@@ -23,9 +23,11 @@ import logging
 import os
 from typing import Any
 
+import httpx
+
 from . import pricing
 from .providers.openai_compat import OpenAICompatAdapter, ProviderError
-from .registry import Offering, Registry, is_cloud_ollama_model
+from .registry import Offering, Registry, is_cloud_ollama_model, local_models_allowed
 from .schemas import Capability, Tier
 
 log = logging.getLogger("waypost.discovery")
@@ -236,6 +238,11 @@ def _offering_from_local(
         quality_score=quality,
         ttft_p50_ms=ttft,
         weight=1.0,
+        # A cloud model is admitted the way OpenRouter's are: measured by
+        # the probe before it takes traffic. Its tier and quality here are
+        # guesses from the name, and ollama.com's catalog lists paid (402)
+        # and retired (410) models next to free ones.
+        lifecycle="active" if is_local else "candidate",
     )
 
 
@@ -318,9 +325,12 @@ def _recheck_prices(
         m = by_id.get(o.model_id)
         if m is None:
             continue
+        o.set_prices(pricing.parse_prices(m))
         verdict = pricing.classify(o.model_id, api_model=m, declared=o.free)
         if verdict.is_free == o.free:
             continue
+        if o.list_prices and o.plan_free and verdict.source is pricing.Source.API:
+            continue  # a list price; this key is on the free plan
         was = "free" if o.free else "paid"
         if o.set_pricing(verdict):
             changed.append({"key": o.key, "verdict": str(verdict)})
@@ -337,6 +347,11 @@ async def discover_provider(
         remote = await adapter.list_models(
             provider, timeout=2.0 if provider.is_local else 30.0
         )
+    except httpx.TimeoutException:
+        # A local runtime loading a large model answers /models late, not
+        # never: dropping it would empty the local tail for a whole health
+        # interval. Its availability stays whatever it was.
+        return {"provider": provider.provider, "status": "busy", "detail": "timeout"}
     except ProviderError as exc:
         if provider.is_local:
             registry.update_local_runtime(provider.provider, provider.base_url, None)
@@ -382,8 +397,10 @@ async def discover_provider(
             mid = m.get("id", "")
             if not mid or not _is_chat_model(mid):
                 continue
-            # For MLX, avoid auto-registering un-loaded HF cache models if manifest already configured MLX
-            if provider.provider == "mlx" and known and mid not in known:
+            # A local engine the manifest pins stays pinned: registering
+            # every model Ollama or the HF cache holds would make the plan
+            # mix them and pay a full reload on each switch.
+            if provider.is_local and known and mid not in known:
                 continue
 
             if is_remote_cloud_ollama:
@@ -397,6 +414,8 @@ async def discover_provider(
                 )
             else:
                 o = _offering_from_local(provider.provider, provider.base_url, mid)
+            if not provider.discover and o.model_id not in known:
+                continue
 
             if registry.add(o):
                 added.append(o.key)
@@ -414,6 +433,8 @@ async def discover_provider(
             if not verdict.is_free:
                 continue
             o = _offering_from_openrouter(provider, m, verdict)
+            if not provider.discover and o.model_id not in known:
+                continue
             if registry.add(o):
                 added.append(o.key)
         return {
@@ -424,9 +445,12 @@ async def discover_provider(
             "demoted": demoted,
         }
 
-    # Other cloud providers: liveness check + price demotion
-    remote_ids = {m.get("id", "") for m in remote}
-    gone = _apply_gone(registry, provider.provider, remote_ids)
+    # Other cloud providers: liveness check + price demotion. An empty list
+    # says nothing about any model: a host without a real /models (or one
+    # answering with an empty page) would otherwise retire them all.
+    remote_ids = {m.get("id", "") for m in remote} - {""}
+    gone = (_apply_gone(registry, provider.provider, remote_ids) if remote_ids
+            else {"retired": [], "missing": []})
     return {
         "provider": provider.provider,
         "status": "ok",
@@ -441,6 +465,8 @@ async def discover_local_backends(
     adapter: OpenAICompatAdapter, registry: Registry
 ) -> list[dict[str, Any]]:
     """Auto-detect and discover models from running local engines (Ollama, LM Studio, llama.cpp, MLX)."""
+    if not local_models_allowed():
+        return []
     endpoints: dict[str, tuple[str, str]] = {}
     for o in registry.all():
         if o.is_local:

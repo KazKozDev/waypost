@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 
@@ -6,7 +7,7 @@ import httpx
 import pytest
 
 from waypost.swarm import SwarmConfig, SwarmEngine
-from waypost.swarm.llm import Budget, BudgetExceeded, WaypostLLM, SwarmsBackend
+from waypost.swarm.llm import Budget, BudgetExceeded, RunInterrupted, WaypostLLM, SwarmsBackend
 from waypost.swarm.models import Plan
 from waypost.swarm.store import RunStore
 from waypost.swarm.tools import WorkspaceTools
@@ -31,7 +32,11 @@ class Scripted:
         self.budget = budget
         return self
 
-    def ask(self, role, system, prompt):
+    def ask(self, role, system, prompt, schema=None, avoid_families=None):
+        # An unscripted role is an unreachable model: it fails before it
+        # costs a call (the collective narrows past it).
+        if role not in self.script and role != "progress-monitor":
+            raise KeyError(role)
         self.budget.reserve()
         with self.lock:
             self.prompts.append((role, prompt))
@@ -91,12 +96,22 @@ def test_budget_failure_is_not_success(tmp_path):
 
 
 def test_resume_does_not_repeat_finished_task(tmp_path):
-    backend = script(**{"r1:synthesis": [RuntimeError("outage"), final("recovered")]})
+    backend = script(**{"r1:synthesis": [RunInterrupted("stop"), final("recovered")]})
     engine = SwarmEngine(tmp_path, backend_factory=backend.factory)
-    assert engine.run("Task")["status"] == "failed"
+    assert engine.run("Task")["status"] == "interrupted"
     state = engine.run(resume=True)
     assert state["status"] == "completed"
     assert sum(role == "r1:a" for role, _ in backend.prompts) == 1
+
+
+def test_model_outage_is_retried_not_fatal(tmp_path):
+    """A 502 or timeout is the router's bad moment, not the task failing:
+    the swarm retries the call and carries on in the same run."""
+    backend = script(**{"r1:synthesis": [RuntimeError("outage"), final("recovered")]})
+    state = SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")
+    assert state["status"] == "completed" and state["draft"] == "recovered"
+    events = [json.loads(l)["event"] for l in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert "model_call_failed" in events
 
 
 def test_parallel_dependencies(tmp_path):
@@ -104,12 +119,12 @@ def test_parallel_dependencies(tmp_path):
     barrier = threading.Barrier(2)
     backend = script(**{"supervisor": [plan(tasks)], "r1:b": [final("B")], "r1:c": [final("C")]})
     original = backend.ask
-    def ask(role, system, prompt):
+    def ask(role, system, prompt, schema=None):
         if role in {"r1:a", "r1:b"}:
             barrier.wait(timeout=5)
         if role == "r1:c":
             assert '"a": "done"' in prompt and '"b": "B"' in prompt
-        return original(role, system, prompt)
+        return original(role, system, prompt, schema)
     backend.ask = ask
     assert SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")["status"] == "completed"
 
@@ -123,11 +138,11 @@ def test_downstream_agent_receives_dependency_file_path(tmp_path):
         {"kind": "tool", "tool": "write_file", "arguments": {"path": "CHECKLIST.md", "content": "five checks"}},
         final("written")], "r1:check": [final("checked")]})
     original = backend.ask
-    def ask(role, system, prompt):
+    def ask(role, system, prompt, schema=None):
         if role == "r1:check":
             assert "artifacts/r1/write/CHECKLIST.md" in prompt
             assert "Do not recreate a file just to inspect it" in system
-        return original(role, system, prompt)
+        return original(role, system, prompt, schema)
     backend.ask = ask
     assert SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")["status"] == "completed"
 
@@ -137,19 +152,17 @@ def test_malformed_plan_repaired(tmp_path):
     assert SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")["status"] == "completed"
 
 
-def test_repeated_invalid_review_replans_then_requests_input(tmp_path):
+def test_repeated_invalid_review_replans_then_finishes_on_its_own(tmp_path):
     invalid = {"passed": False, "findings": ["repair needed"],
                "repair": plan([{"id": "fix", "role": "fixer", "instruction": "Fix",
                                 "depends_on": ["unknown"]}])}
-    backend = script(**{"supervisor": [plan(), plan()],
-                        "r2:a": [final("retried")], "r2:synthesis": [final("retried")],
-                        "r2:audit": [final("retried")],
-                        "review-verdict": [invalid] * 9})
+    many = {f"r{r}:{k}": [final("retried")] * 3 for r in range(1, 12) for k in ("a", "synthesis", "audit")}
+    backend = script(**many, **{"supervisor": [plan()] * 12, "review-verdict": [invalid] * 60})
     state = SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")
-    assert state["status"] == "needs_attention"
-    assert state["round"] == 2
-    assert sum(role == "review-verdict" for role, _ in backend.prompts) == 9
-    assert "after replanning" in state["error"]
+    assert state["status"] == "completed"
+    assert "Finished autonomously" in state["draft"]
+    assert any(e == "replan" for e in (json.loads(l)["event"] for l in
+               (tmp_path / "events.jsonl").read_text().splitlines()))
 
 
 def test_review_limit(tmp_path):
@@ -178,18 +191,23 @@ def test_write_accepts_advertised_workspace_relative_output_path(tmp_path):
     assert "done" in tools.execute("read_file", {"path": result["written"]})
 
 
-def test_same_round_agents_cannot_create_duplicate_artifact_path(tmp_path):
+def test_same_round_duplicate_name_is_noted_and_never_overwrites(tmp_path):
     first = WorkspaceTools(tmp_path, "artifacts/r1/writer")
     second = WorkspaceTools(tmp_path, "artifacts/r1/reviewer")
     first.execute("write_file", {"path": "CHECKLIST.md", "content": "original"})
-    with pytest.raises(ValueError, match="read that path"):
-        second.execute("write_file", {"path": "CHECKLIST.md", "content": "duplicate"})
+    result = json.loads(second.execute("write_file", {"path": "CHECKLIST.md", "content": "duplicate"}))
+    assert "artifacts/r1/writer/CHECKLIST.md" in result["note"]
     assert (tmp_path / "artifacts/r1/writer/CHECKLIST.md").read_text() == "original"
 
 
+@pytest.mark.skipif(not os.access(WorkspaceTools.SANDBOX_EXEC, os.X_OK),
+                    reason="agent code runs only inside the macOS sandbox")
 def test_python_result_and_timeout(tmp_path):
     tools = WorkspaceTools(tmp_path, "out", allow_python=True)
-    assert json.loads(tools.execute("run_python", {"code": "print(6 * 7)"}))["output"].strip() == "42"
+    result = json.loads(tools.execute("run_python", {"code": "print(6 * 7)"}))
+    if "sandbox_apply: Operation not permitted" in result.get("output", ""):
+        pytest.skip("Host disallows nested macOS sandbox; execution remains fail-closed")
+    assert result["output"].strip() == "42"
     assert json.loads(tools.execute("run_python", {"code": "import time; time.sleep(10)"}, timeout=0.1))["timed_out"]
 
 
@@ -211,7 +229,7 @@ def test_waypost_adapter_contract(tmp_path):
 
 
 def test_unlimited_run_can_pause_and_resume(tmp_path):
-    assert SwarmConfig().max_calls is None and SwarmConfig().max_rounds is None
+    assert SwarmConfig(max_calls=None).max_calls is None and SwarmConfig().max_calls == 200
     backend = script()
     engine = SwarmEngine(tmp_path, backend_factory=backend.factory)
     engine.store.update_control(paused=True)
@@ -243,12 +261,29 @@ def test_user_correction_replans_completed_run(tmp_path):
     assert any(role == "supervisor" and "Change the result" in prompt for role, prompt in backend.prompts)
 
 
-def test_progress_agent_can_request_user_input(tmp_path):
-    backend = script(**{"progress-monitor": [{"action": "needs_input",
-                        "reason": "Source data is ambiguous", "guidance": "Ask which source to use"}]})
+def test_progress_agent_resolves_ambiguity_itself(tmp_path):
+    """Autonomous: needs_input becomes a replan by assumption, not a stop."""
+    backend = script(**{"supervisor": [plan(), plan()],
+                        "r2:a": [final()], "r2:synthesis": [final("answer")],
+                        "r2:audit": [final("checked")],
+                        "progress-monitor": [{"action": "needs_input",
+                            "reason": "Source data is ambiguous", "guidance": "Ask which source to use"}]
+                            + [{"action": "continue", "reason": "Progressing"}] * 5})
     state = SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")
-    assert state["status"] == "needs_attention"
+    assert state["status"] == "completed" and state["round"] == 2
     assert state["monitor"][0]["trigger"] == "specialists_finished"
+    assert "assumption" in state["monitor_guidance"]
+
+
+def test_endless_failed_reviews_finish_best_effort(tmp_path):
+    """The loop fuse: a review that never passes ends the run with the best
+    draft and the open findings, instead of repairing forever."""
+    failing = {"passed": False, "findings": ["still missing X"], "repair": plan()}
+    many = {f"r{r}:{k}": [final(f"r{r}")] * 3 for r in range(1, 12) for k in ("a", "synthesis", "audit")}
+    backend = script(**many, **{"supervisor": [plan()] * 12, "review-verdict": [failing] * 40})
+    state = SwarmEngine(tmp_path, backend_factory=backend.factory).run("Task")
+    assert state["status"] == "completed"
+    assert "Finished autonomously" in state["draft"] and "still missing X" in state["draft"]
 
 
 def test_progress_agent_can_reject_reviewers_premature_success(tmp_path):
@@ -315,9 +350,10 @@ def test_reviewer_cannot_write(tmp_path):
 
 
 def test_interrupted_tool_requires_acknowledgment(tmp_path):
-    backend = script(**{"r1:synthesis": [RuntimeError("outage"), final("recovered")]})
+    backend = script(**{"r1:synthesis": [RunInterrupted("stop"), final("recovered")]})
     engine = SwarmEngine(tmp_path, backend_factory=backend.factory)
     state = engine.run("Task")
+    assert state["status"] == "interrupted"
     state["records"]["r1:a"]["pending_tool"] = {"tool": "write_file"}
     engine.store.save(state)
     with pytest.raises(RuntimeError, match="outcome is unknown"):
