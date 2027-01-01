@@ -1,21 +1,37 @@
-__pycache__/
-*.py[cod]
-.venv/
-var/
+# Secrets
 .env
 .env.*
 !.env.example
-*.bak
-.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
 .pytest_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+
+# Builds
+/build/
+/dist/
+/macos/generated/
+/macos/Waypost.iconset/
+
+# Runtime data
+/var/
+/data/*.db*
+.waypost/
 agent_workspace/
-*.egg-info/
-build/
-macos/generated/
-data/*.db
-data/*.db-wal
-data/*.db-shm
+*.log
+
+# Backups and system files
+*.bak
+*.bak-*
+.DS_Store
 
 # Personal tool settings
 .serena/
+.claude/settings.local.json
