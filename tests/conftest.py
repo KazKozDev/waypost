@@ -64,3 +64,14 @@ def _swarm_engine_default(monkeypatch, request):
     """The suite written for v1 exercises the fixed phases; v2 tests ask for
     the coordinator explicitly (engine="coordinator")."""
     monkeypatch.setenv("WAYPOST_SWARM_ENGINE", "pipeline")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_paused_providers(tmp_path):
+    """Providers paused on the developer's Providers page must not make
+    their models vanish from the suite's pools."""
+    from waypost import paused
+
+    paused.configure(tmp_path / "paused_providers.json")
+    yield
+    paused.configure(tmp_path / "paused_providers.json")

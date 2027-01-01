@@ -6,7 +6,7 @@ embeddings fails. This fixes the main risk of §4.2 — false hits
 ("compare A and B" vs "compare B and A").
 
 Lazy loading: the model loads on first call, not at startup — the
-semantic cache and /v1/rerank are not always on, and holding ~1GB in
+semantic cache and /v1/rerank are not always on, and holding ~2GB in
 memory for nothing is wasteful. The first call after idle gives a
 latency spike.
 
@@ -16,8 +16,12 @@ Backends in descending quality:
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
+import threading
+
+log = logging.getLogger("waypost.rerank")
 
 DEFAULT_MODEL = "BAAI/bge-reranker-v2-m3"
 
@@ -48,11 +52,20 @@ class LexicalReranker:
         return scored[:top_n]
 
 
+def _model_kwargs() -> dict:
+    """Half precision on a GPU: half the memory, the same verdicts. On a
+    CPU float16 is emulated and slow, so the default stays."""
+    import torch  # noqa: PLC0415
+
+    on_gpu = torch.backends.mps.is_available() or torch.cuda.is_available()
+    return {"dtype": torch.float16} if on_gpu else {}
+
+
 class CrossEncoderReranker:
     def __init__(self, model_name: str = DEFAULT_MODEL):
         from sentence_transformers import CrossEncoder  # noqa: PLC0415
 
-        self._model = CrossEncoder(model_name)
+        self._model = CrossEncoder(model_name, model_kwargs=_model_kwargs())
         self.name = f"cross-encoder:{model_name}"
         # sentence-transformers squashes inside predict() itself: a
         # single-label head gets Sigmoid by default. A second sigmoid on
@@ -102,11 +115,18 @@ class Reranker:
         self.model_name = model_name
         self.enabled = enabled
         self._backend = None
+        self._load_lock = threading.Lock()
+        # Neither the tokenizer nor the GPU backend may be entered twice.
+        self._infer_lock = threading.Lock()
 
     def _load(self):
-        if self._backend is None:
-            self._backend = load_reranker(self.model_name)
-        return self._backend
+        # Called from worker threads: without the lock two first calls load
+        # two copies.
+        with self._load_lock:
+            if self._backend is None:
+                self._backend = load_reranker(self.model_name)
+                log.info("reranker: backend %s", self._backend.name)
+            return self._backend
 
     @property
     def backend(self) -> str:
@@ -115,12 +135,16 @@ class Reranker:
     def score(self, query: str, candidate: str) -> float:
         if not self.enabled:
             return 0.0
-        return self._load().score(query, candidate)
+        backend = self._load()
+        with self._infer_lock:
+            return backend.score(query, candidate)
 
     def rank(self, query: str, docs: list[str], top_n: int) -> list[tuple[int, float]]:
         if not self.enabled or not docs:
             return []
-        return self._load().rank(query, docs, top_n)
+        backend = self._load()
+        with self._infer_lock:
+            return backend.rank(query, docs, top_n)
 
     def as_verifier(self):
         """Callable for SemanticCache.reranker: (query, candidate) -> score."""

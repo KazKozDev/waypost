@@ -341,15 +341,15 @@ def theme_css() -> str:
     return """
 :root {
   color-scheme: light;
-  --bg: #f5f5f4;
-  --bg-subtle: #ebebea;
+  --bg: #fafaf8;
+  --bg-subtle: #ececea;
   --card: #ffffff;
-  --sidebar: #ececeb;
-  --border: #dcdcda;
-  --border-light: #e7e7e5;
-  --text: #1d1d1f;
-  --text-secondary: #5f5f63;
-  --text-muted: #8e8e93;
+  --sidebar: #f3f3f1;
+  --border: #dededb;
+  --border-light: #e9e9e6;
+  --text: #1f1e22;
+  --text-secondary: #636267;
+  --text-muted: #8f8e94;
   --accent: #0a66d8;
   --accent-soft: rgba(10, 102, 216, 0.10);
   --accent-fg: #ffffff;
@@ -366,7 +366,7 @@ def theme_css() -> str:
   --violet-bg: rgba(122, 79, 209, 0.12);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.08);
-  --overlay: rgba(245, 245, 244, 0.94);
+  --overlay: rgba(250, 250, 248, 0.94);
   --radius-sm: 6px;
   --radius-md: 10px;
   --sb-w: 212px;
@@ -376,15 +376,15 @@ def theme_css() -> str:
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #1c1c1e;
-    --bg-subtle: #2a2a2d;
-    --card: #242426;
-    --sidebar: #19191b;
-    --border: #3a3a3d;
-    --border-light: #2f2f32;
-    --text: #f2f2f4;
-    --text-secondary: #a8a8ad;
-    --text-muted: #747479;
+    --bg: #1b1a1f;
+    --bg-subtle: #2a292e;
+    --card: #222126;
+    --sidebar: #18171c;
+    --border: #38373d;
+    --border-light: #2d2c31;
+    --text: #e8e8e6;
+    --text-secondary: #a09fa5;
+    --text-muted: #7a7980;
     --accent: #3d8ef5;
     --accent-soft: rgba(61, 142, 245, 0.16);
     --accent-fg: #ffffff;
@@ -401,7 +401,7 @@ def theme_css() -> str:
     --violet-bg: rgba(176, 140, 255, 0.16);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
-    --overlay: rgba(28, 28, 30, 0.94);
+    --overlay: rgba(27, 26, 31, 0.94);
   }
 }
 
@@ -998,8 +998,10 @@ __NAV_HEADER__
   </div>
 </div>
 <nav class="run-views" aria-label="Разделы прогона">
-  <a id="journal-link" href="#journal" aria-current="page">Журнал</a>
+  <a id="journal-link" href="#journal" aria-current="page">Оркестратор</a>
   <a id="board-link" href="#board">Доска <span id="board-count"></span></a>
+  <span id="agent-tabs" style="display:inline-flex;gap:4px;align-items:center"></span>
+  <button id="add-agent-btn" type="button" class="btn" style="margin-left:6px;padding:3px 9px;font-size:12px" hidden title="Добавить агента (до 5)">+ Агент</button>
 </nav>
 <div id="journal-panel">
 <details id="tasks-panel" class="swarm-board" open hidden><summary>Agents <span id="tasks-count"></span></summary><div id="tasks-list" class="board-list"></div></details>
@@ -1019,6 +1021,9 @@ __NAV_HEADER__
   </div>
   <div id="board-empty">Агенты пока ничего не опубликовали.</div>
   <div id="board-list" class="feed-inner"></div>
+</section>
+<section id="agent-panel" aria-label="Вкладка агента" hidden style="flex:1;overflow:auto;padding:16px 24px">
+  <div id="agent-detail" class="feed-inner"></div>
 </section>
 <div class="swarm-composer"><div id="composer-error" class="composer-error"></div><div class="composer-inner">
   <div class="composer-box"><textarea id="message" rows="1" placeholder="A task for the swarm, or a follow-up…" aria-label="Message to the swarm"></textarea><button id="send-button" class="composer-send" aria-label="Send">↑</button></div>
@@ -1077,14 +1082,51 @@ const ladder=e=>{const p=e.router?.fallback_path||[];return p.length>1?' · trie
 const BOARD_KINDS={fact:'Fact',decision:'Decision',assumption:'Assumption',dead_end:'Dead end',question:'Question'};
 const boardKinds={fact:'Факт',decision:'Решение',assumption:'Допущение',dead_end:'Тупик',question:'Поручение',proposal:'Предложен итог'};
 const boardStatuses={resolved:'Разрешено',superseded:'Выбран другой итог',pending:'На проверке',proposed:'Предложен',unverified:'Проверка недоступна',confirmed:'Подтверждено',disputed:'Оспорено',needed:'Открыт',claimed:'В работе',waiting:'Ожидает ответа',done:'Готово',partial:'Частичный ответ',blocked:'Заблокирован',dead_end:'Тупик'};
-let boardSnapshot='';
+let boardSnapshot='', lastAgentsDetail=[], maxHiveAgents=5, currentEngine='hive';
+const activeAgentTab=()=>{const m=/^#agent:([A-Za-z0-9_-]+)$/.exec(location.hash||'');return m?m[1]:''};
 const boardSelected=()=>location.hash==='#board';
 function selectView(){
-  const board=boardSelected();
-  $('journal-panel').hidden=board;
+  const board=boardSelected(), agent=activeAgentTab();
+  $('journal-panel').hidden=board||Boolean(agent);
   $('board-panel').hidden=!board;
-  const active=$(board?'board-link':'journal-link'),other=$(board?'journal-link':'board-link');
-  active.setAttribute('aria-current','page');other.removeAttribute('aria-current');
+  $('agent-panel').hidden=!agent;
+  $('journal-link').toggleAttribute('aria-current',!board&&!agent);
+  if(!board&&!agent)$('journal-link').setAttribute('aria-current','page');
+  $('board-link').toggleAttribute('aria-current',board);
+  if(board)$('board-link').setAttribute('aria-current','page');
+  for(const a of $('agent-tabs').querySelectorAll('a')){
+    if(a.dataset.agent===agent)a.setAttribute('aria-current','page');
+    else a.removeAttribute('aria-current');
+  }
+  if(agent)renderAgentDetail(agent);
+}
+function renderAgentTabs(agents=[],maxCount=5,engine=''){
+  lastAgentsDetail=agents||[];maxHiveAgents=maxCount||5;currentEngine=engine||'';
+  const holder=$('agent-tabs'),addBtn=$('add-agent-btn');
+  if(engine!=='hive'){holder.innerHTML='';addBtn.hidden=true;return}
+  const active=activeAgentTab();
+  holder.innerHTML=lastAgentsDetail.map(a=>{
+    const cur=a.name===active?' aria-current="page"':'';
+    const dot=a.status==='working'?'● ':a.status==='done'?'✓ ':a.status==='blocked'?'! ':'';
+    return '<a href="#agent:'+escapeHtml(a.name)+'" data-agent="'+escapeHtml(a.name)+'" title="'+escapeHtml((a.model||'')+' · '+(a.role||''))+'"'+cur+'>'+dot+'@'+escapeHtml(a.name)+'</a>';
+  }).join('');
+  addBtn.hidden=false;
+  addBtn.disabled=lastAgentsDetail.length>=maxHiveAgents;
+  addBtn.textContent='+ Агент ('+lastAgentsDetail.length+'/'+maxHiveAgents+')';
+  if(active)renderAgentDetail(active);
+}
+function renderAgentDetail(name){
+  const box=$('agent-detail');
+  const a=lastAgentsDetail.find(x=>x.name===name);
+  if(!a){box.innerHTML='<p class="exchange-empty">Агент @'+escapeHtml(name)+' не найден.</p>';return}
+  const msgs=(a.messages||[]).slice().reverse();
+  const q=a.queued?.length?' · в очереди: '+escapeHtml(a.queued.join(', ')):'';
+  const head='<div class="board-entry" style="margin-bottom:14px"><span class="board-kind decision">@'+escapeHtml(a.name)+' · '+escapeHtml(a.status||'idle')+'</span><div class="board-text"><div><strong>LLM:</strong> <code>'+escapeHtml(a.model||'auto')+'</code> · <strong>ходов:</strong> '+escapeHtml(a.turns||0)+q+'</div><div><strong>Роль:</strong> '+escapeHtml(a.role||'—')+'</div><div style="opacity:.75;font-size:12px"><strong>Worktree:</strong> <code>'+escapeHtml(a.worktree||'—')+'</code></div></div></div>';
+  const body=msgs.length?msgs.map(m=>{
+    const to=(m.to||[]).map(t=>'@'+t).join(', ')||'@all';
+    return '<div class="board-entry"><span class="board-kind '+escapeHtml(m.kind||'post')+'">'+escapeHtml(m.id||'')+' · '+escapeHtml(m.from||'')+' → '+escapeHtml(to)+(m.auto?' · auto':'')+'</span><div class="board-text md">'+renderMarkdown(m.text||'')+'</div></div>';
+  }).join(''):'<p class="exchange-empty">У @'+escapeHtml(a.name)+' пока нет сообщений на доске.</p>';
+  box.innerHTML=head+body;
 }
 function renderBoard(board=[]){
   const list=$('board-list'),snapshot=JSON.stringify(board);
@@ -1245,7 +1287,7 @@ function eventView(e){
   if(kind==='run_stopped')return addLog(e.time,'Status',(e.status||'')+(e.error?' · '+e.error:''));
   if(kind==='paused'||kind==='resumed'||kind==='replan'||kind==='interrupt_requested'||kind==='pause_requested'||kind==='resume_requested')return addLog(e.time,'Control',kind+(e.reason?' · '+e.reason:''));
 }
-async function api(path,options={}){const response=await fetch(path,options);let data=await response.json();if(!response.ok)throw new Error(data.detail||'Request failed');return data}
+async function api(path,options={}){const response=await fetch(path,options);const raw=await response.text();let data={};try{data=raw?JSON.parse(raw):{}}catch{data={detail:raw||response.statusText||'Request failed'}}if(!response.ok)throw new Error(data.detail||response.statusText||'Request failed');return data}
 function setStatus(s,fullBoard){currentStatus=s.status;const labels={starting:'Starting',running:'Running',paused:'Paused',interrupted:'Interrupted',completed:'Completed',partial:'Partial result',failed:'Failed',needs_attention:'Needs input',budget_exhausted:'Budget exhausted'};
   const c=s.collective;const coll=(s.tasks_total?' · tasks '+s.tasks_done+'/'+s.tasks_total:'')+(c?' · collective '+c.size+'/'+c.width:'');
   const collTitle=c?('Last collective: '+c.role+' — '+(c.families||[]).filter(Boolean).join(', ')+(c.reason?'\nNarrowed: '+c.reason:'')):'';
@@ -1253,6 +1295,7 @@ function setStatus(s,fullBoard){currentStatus=s.status;const labels={starting:'S
   $('board-count').textContent=s.board_total??s.board?.length??0;
   if(fullBoard)renderBoard(s.board);
   renderTasks(s.tasks);
+  renderAgentTabs(s.agents_detail||[],s.max_agents||5,s.engine||'');
   $('pause-button').disabled=!s.running||s.paused;$('resume-button').disabled=!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;$('delete-button').disabled=false;
   if(['completed','partial'].includes(s.status)&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Swarm result',s.draft,'result')}
   if(['failed','partial','needs_attention','budget_exhausted'].includes(s.status)&&s.error)showError(s.error);
@@ -1263,7 +1306,7 @@ async function refreshRuns(){const data=await api('/v1/swarm/runs');const select
   if(!initialized&&!runId&&!newRunMode&&data.runs.length)runId=data.runs[0].id;
   initialized=true;select.value=runId||'';if(runId!==old)resetFeed();
 }
-function resetFeed(){resetExchanges();offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. Agents will plan the work, show their actions, and verify the outcome.</p></div>';showError('');renderBoard([]);$('board-count').textContent='';$('board-panel').scrollTop=0;renderTasks([])}
+function resetFeed(){resetExchanges();offset=0;finalRound=null;$('feed-inner').innerHTML='<div id="empty" class="swarm-empty"><div class="swarm-mark"><img src="__GLYPH_URI__" alt=""></div><h1>What should the swarm do?</h1><p>Describe the result you want. The Orchestrator manages the Hive, assigns roles across up to 5 pinned LLM agents, and relays their debate on the shared board.</p></div>';showError('');renderBoard([]);$('board-count').textContent='';$('board-panel').scrollTop=0;renderTasks([]);renderAgentTabs([],5,'')}
 async function poll(){if(pollInFlight||!runId)return;pollInFlight=true;
   const id=runId,fullBoard=boardSelected(),path='/v1/swarm/runs/'+id;
   try{
@@ -1275,13 +1318,25 @@ async function poll(){if(pollInFlight||!runId)return;pollInFlight=true;
     if(id!==runId||fullBoard!==boardSelected())poll()}}
 window.addEventListener('hashchange',()=>{selectView();poll()});selectView();
 async function send(){const text=$('message').value.trim();if(!text||busy)return;busy=true;$('send-button').disabled=true;showError('');try{
-  if(!runId){const state=await api('/v1/swarm/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:text})});runId=state.id;newRunMode=false;localStorage.setItem('waypost-swarm-run',runId);resetFeed();await refreshRuns()}
+  if(!runId){const state=await api('/v1/swarm/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:text,engine:'hive'})});runId=state.id;newRunMode=false;localStorage.setItem('waypost-swarm-run',runId);resetFeed();await refreshRuns()}
   else await api('/v1/swarm/runs/'+runId+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
   $('message').value='';await poll();
 }catch(err){showError(err.message)}finally{busy=false;$('send-button').disabled=false}}
 async function control(action){if(!runId)return;try{await api('/v1/swarm/runs/'+runId+'/'+action,{method:'POST'});await poll()}catch(err){showError(err.message)}}
 $('send-button').onclick=send;$('message').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
 $('pause-button').onclick=()=>control('pause');$('resume-button').onclick=()=>control('resume');$('interrupt-button').onclick=()=>control('interrupt');
+$('add-agent-btn').onclick=async()=>{
+  if(!runId||lastAgentsDetail.length>=maxHiveAgents)return;
+  const role=prompt('Роль нового агента (Enter — выбрать автоматически):','');
+  if(role===null)return;
+  try{
+    const st=await api('/v1/swarm/runs/'+runId+'/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:role.trim()||undefined})});
+    renderAgentTabs(st.agents_detail||[],st.max_agents||5,st.engine||'');
+    const added=(st.agents_detail||[]).slice(-1)[0];
+    if(added)location.hash='#agent:'+added.name;
+    await poll();
+  }catch(err){showError(err.message)}
+};
 function startNew(){runId='';newRunMode=true;localStorage.removeItem('waypost-swarm-run');$('run-select').value='';resetFeed();$('run-status').innerHTML='<span class="status-dot"></span><span>Ready for a task</span>';currentStatus='';for(const id of ['pause-button','resume-button','interrupt-button','delete-button'])$(id).disabled=true;$('message').focus()}
 $('new-button').onclick=startNew;
 async function deleteRun(){if(!runId)return;const title=$('run-select').selectedOptions[0]?.text||'this task';
@@ -1887,6 +1942,8 @@ def render_providers_html(data: dict[str, Any]) -> str:
         doc_url = html.escape(p.get("doc_url", ""))
         has_key = p.get("has_key", False)
         masked = html.escape(p.get("masked_key", ""))
+        is_paused = bool(p.get("paused"))
+        dot_cls = " paused" if is_paused else ("" if has_key else " idle")
 
         remove_style = "" if has_key else "display:none;"
 
@@ -1898,17 +1955,19 @@ def render_providers_html(data: dict[str, Any]) -> str:
 
         rows.append(
             f"""
-      <div class="prov-row" id="row-{p_id}" style="display:flex;align-items:center;justify-content:space-between;padding:12px 24px;border-bottom:1px solid var(--border-light);gap:20px;">
+      <div class="prov-row{' is-paused' if is_paused else ''}" id="row-{p_id}" data-has-key="{'1' if has_key else '0'}" style="display:flex;align-items:center;justify-content:space-between;padding:12px 24px;border-bottom:1px solid var(--border-light);gap:20px;">
         <div style="display:flex;align-items:center;gap:10px;width:190px;min-width:190px;flex-shrink:0;">
-          <span class="status-dot{'' if has_key else ' idle'}" id="dot-{p_id}"></span>
-          <span style="font-size:14px;font-weight:600;color:var(--text);white-space:nowrap;">{name}</span>
+          <span class="status-dot{dot_cls}" id="dot-{p_id}"></span>
+          <span class="prov-name" style="font-size:14px;font-weight:600;color:var(--text);white-space:nowrap;">{name}</span>
           {link_html}
+          <span class="paused-tag" id="tag-{p_id}">Paused</span>
         </div>
 
         <div style="display:flex;align-items:center;gap:10px;flex:1;">
           <input type="password" id="input-{p_id}" class="field mono" placeholder="{masked or 'Paste ' + env_var + '...'}" autocomplete="off" onkeydown="if(event.key==='Enter') saveKey('{p_id}', '{env_var}')" />
           <button type="button" class="btn" onclick="saveKey('{p_id}', '{env_var}')">Save</button>
           <button type="button" class="btn subtle" id="remove-{p_id}" style="{remove_style}" onclick="removeKey('{p_id}', '{env_var}', '{name}')">Remove</button>
+          <button type="button" class="btn subtle pause-btn" id="pause-{p_id}" aria-pressed="{'true' if is_paused else 'false'}" title="{'Resume: let its models take traffic again' if is_paused else 'Pause: keep the key, send no traffic'}" onclick="togglePause('{p_id}', '{name}')">{'Resume' if is_paused else 'Pause'}</button>
         </div>
       </div>
 """
@@ -1925,6 +1984,18 @@ def render_providers_html(data: dict[str, Any]) -> str:
 .prov-row:last-child {{
   border-bottom: none !important;
 }}
+.paused-tag {{
+  display: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-radius: 6px;
+  padding: 1px 7px;
+}}
+.prov-row.is-paused .paused-tag {{ display: inline-block; }}
+.prov-row.is-paused .prov-name {{ color: var(--text-secondary) !important; }}
+.pause-btn {{ min-width: 72px; }}
 .provider-link-arrow:hover {{
   color: var(--brand) !important;
   transform: translate(1px, -1px);
@@ -1989,6 +2060,7 @@ async function saveKey(pId, envVar) {{
       if (d.masked_key) inp.placeholder = d.masked_key;
       const dotEl = document.getElementById('dot-' + pId);
       if (dotEl) dotEl.classList.remove('idle');
+      document.getElementById('row-' + pId).dataset.hasKey = '1';
       const rmEl = document.getElementById('remove-' + pId);
       if (rmEl) rmEl.style.display = '';
     }} else {{
@@ -1996,6 +2068,37 @@ async function saveKey(pId, envVar) {{
     }}
   }} catch (err) {{
     showToast('Error: ' + err.message, true);
+  }}
+}}
+
+async function togglePause(pId, name) {{
+  const row = document.getElementById('row-' + pId);
+  const btn = document.getElementById('pause-' + pId);
+  const want = !row.classList.contains('is-paused');
+  btn.disabled = true;
+  try {{
+    const res = await fetch('/v1/providers/pause', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ provider: pId, paused: want }})
+    }});
+    const d = await res.json();
+    if (!res.ok) {{ showToast(d.detail || 'Failed to change pause', true); return; }}
+    row.classList.toggle('is-paused', d.paused);
+    btn.textContent = d.paused ? 'Resume' : 'Pause';
+    btn.setAttribute('aria-pressed', d.paused ? 'true' : 'false');
+    btn.title = d.paused ? 'Resume: let its models take traffic again' : 'Pause: keep the key, send no traffic';
+    const dotEl = document.getElementById('dot-' + pId);
+    if (dotEl) {{
+      dotEl.classList.toggle('paused', d.paused);
+      dotEl.classList.toggle('idle', !d.paused && row.dataset.hasKey !== '1');
+    }}
+    showToast(d.paused ? name + ' paused — its models take no traffic'
+                       : name + ' resumed — ' + d.usable_count + ' models usable');
+  }} catch (err) {{
+    showToast('Error: ' + err.message, true);
+  }} finally {{
+    btn.disabled = false;
   }}
 }}
 
@@ -2017,7 +2120,9 @@ async function removeKey(pId, envVar, name) {{
       const inp = document.getElementById('input-' + pId);
       if (inp) {{ inp.value = ''; inp.placeholder = 'Paste ' + envVar + '...'; }}
       const dotEl = document.getElementById('dot-' + pId);
-      if (dotEl) dotEl.classList.add('idle');
+      const rowEl = document.getElementById('row-' + pId);
+      rowEl.dataset.hasKey = '0';
+      if (dotEl && !rowEl.classList.contains('is-paused')) dotEl.classList.add('idle');
       const rmEl = document.getElementById('remove-' + pId);
       if (rmEl) rmEl.style.display = 'none';
     }} else {{
@@ -2226,40 +2331,45 @@ html, body {
 __MARKDOWN_CSS__
 
 /* Thinking accordion */
+/* Reasoning is quieter than the answer: muted, smaller, set off by a rule. */
 .thinking-box {
-  margin-bottom: 12px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
+  margin-bottom: 14px;
 }
 .thinking-box summary {
-  padding: 6px 12px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
   cursor: pointer;
   user-select: none;
-  border-bottom: 1px solid var(--border-light);
+  list-style: none;
 }
-.thinking-box summary:hover {
-  color: var(--text);
+.thinking-box summary::-webkit-details-marker { display: none; }
+.thinking-box summary::before {
+  content: "›";
+  display: inline-block;
+  transition: transform 0.15s ease;
 }
+.thinking-box[open] summary::before { transform: rotate(90deg); }
+.thinking-box summary:hover { color: var(--text-secondary); }
 .thinking-content {
-  padding: 10px 14px;
+  margin-top: 8px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--border);
   white-space: pre-wrap;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--text-muted);
-  max-height: 200px;
+  max-height: 260px;
   overflow-y: auto;
 }
 
 /* Attachments & input bar */
 .chat-bottom {
-  padding: 12px 20px 20px;
+  padding: 12px 20px 24px;
   background: var(--bg);
-  border-top: 1px solid var(--border-light);
   position: relative;
 }
 .attachments-tray {
@@ -2405,15 +2515,14 @@ __MARKDOWN_CSS__
   margin: 0 auto;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px 10px 8px 14px;
+  border-radius: 16px;
+  padding: 14px 12px 10px 16px;
   box-shadow: var(--shadow-sm);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
   position: relative;
 }
 .input-container:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--text-muted);
 }
 #chat-input {
   width: 100%;
@@ -2426,9 +2535,10 @@ __MARKDOWN_CSS__
   color: var(--text);
   resize: none;
   max-height: 200px;
-  min-height: 24px;
+  min-height: 44px;
+  font-size: 15px;
   line-height: 1.5;
-  padding: 2px 0 6px;
+  padding: 0 0 10px;
 }
 #chat-input::placeholder { color: var(--text-muted); }
 .composer-bar {
@@ -2440,10 +2550,10 @@ __MARKDOWN_CSS__
 .chip-select {
   appearance: none;
   -webkit-appearance: none;
-  background: var(--bg-subtle);
-  border: 1px solid transparent;
-  border-radius: 999px;
-  padding: 3px 24px 3px 10px;
+  background-color: var(--sidebar);
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  padding: 5px 26px 5px 12px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text);
@@ -2455,25 +2565,24 @@ __MARKDOWN_CSS__
   background-position: right 8px center;
   outline: none;
 }
-.chip-select:hover { border-color: var(--border); }
-.chip-select:focus-visible { border-color: var(--accent); }
-#mode-select { color: var(--accent); background-color: var(--accent-soft); }
+.chip-select:hover { border-color: var(--border); background-color: var(--bg-subtle); }
+.chip-select:focus-visible { border-color: var(--text-muted); }
 .chip-toggle {
   display: inline-flex; align-items: center; gap: 5px;
-  background: var(--bg-subtle); border: 1px solid transparent; border-radius: 999px;
-  padding: 3px 10px; font-size: 12px; font-weight: 500; color: var(--text-secondary);
+  background: var(--sidebar); border: 1px solid var(--border-light); border-radius: 10px;
+  padding: 5px 12px; font-size: 12px; font-weight: 500; color: var(--text-secondary);
   cursor: pointer; font-family: inherit; white-space: nowrap;
 }
 .chip-toggle svg { width: 13px; height: 13px; }
-.chip-toggle:hover:not(:disabled) { border-color: var(--border); }
-.chip-toggle:focus-visible { outline: none; border-color: var(--accent); }
-.chip-toggle[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.chip-toggle:hover:not(:disabled) { border-color: var(--border); color: var(--text); }
+.chip-toggle:focus-visible { outline: none; border-color: var(--text-muted); }
+.chip-toggle[aria-pressed="true"] { color: var(--text); background: var(--bg-subtle); border-color: var(--border); }
 .chip-toggle:disabled { opacity: .45; cursor: default; }
 .mode-note { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .icon-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   background: transparent;
   border: none;
   color: var(--text-secondary);
@@ -2486,11 +2595,11 @@ __MARKDOWN_CSS__
 .icon-btn:hover { background: var(--bg-subtle); color: var(--text); }
 .icon-btn svg { width: 16px; height: 16px; }
 .btn-send {
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--text);
+  color: var(--bg);
   border: none;
   display: flex;
   align-items: center;
@@ -2500,7 +2609,7 @@ __MARKDOWN_CSS__
   font-weight: 700;
   flex-shrink: 0;
 }
-.btn-send:hover { filter: brightness(1.08); }
+.btn-send:hover { opacity: 0.88; }
 @media (max-width: 700px) { .mode-note { display: none; } }
 .cursor-blink {
   display: inline-block;
@@ -3041,6 +3150,40 @@ function extractText(obj) {
   return '';
 }
 
+// Reasoning travels apart from the answer: in reasoning_content /
+// reasoning / reason fields, or inline as <think>…</think> in the content.
+function pickReasoning(obj) {
+  if (!obj) return '';
+  for (const k of ['reasoning_content', 'reasoning', 'reason']) {
+    const v = obj[k];
+    if (v) return typeof v === 'string' ? v : extractText(v);
+  }
+  return '';
+}
+function pickContent(obj) {
+  if (!obj || obj.content == null) return '';
+  return typeof obj.content === 'string' ? obj.content : extractText(obj.content);
+}
+function splitThink(text) {
+  const m = text.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+  if (!m) return {think: '', answer: text};
+  return {think: m[1], answer: m[2] ? text.slice(m[0].length) : ''};
+}
+function answerHtml(reasoning, content, streaming) {
+  const split = splitThink(content);
+  const think = (reasoning + split.think).trim();
+  const answer = split.answer;
+  let html = '';
+  if (think) {
+    // Open while the model is still thinking, folded once the answer starts.
+    const open = streaming && !answer.trim() ? ' open' : '';
+    html += '<details class="thinking-box"' + open + '><summary>Thinking</summary>' +
+            '<div class="thinking-content">' + escapeHtml(think) + '</div></details>';
+  }
+  html += renderMarkdown(answer);
+  return {html: html, answer: answer, think: think};
+}
+
 // ---- route strip -------------------------------------------------------
 const secs = ms => ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms';
 function costText(meta) {
@@ -3289,6 +3432,7 @@ async function sendMessage() {
 
   const assistantMsg = createAssistantMessage();
   let fullContent = '';
+  let fullReasoning = '';
   let routerMeta = null;
   let usage = null;
   const withSearch = searchActive();
@@ -3355,10 +3499,17 @@ async function sendMessage() {
             }
             const c0 = (chunk.choices && chunk.choices[0]) || {};
             const d = c0.delta || {};
-            const delta = extractText(d) || (typeof d.content === 'string' ? d.content : '');
-            if (delta) {
+            const rDelta = pickReasoning(d);
+            const delta = pickContent(d);
+            if (rDelta || delta) {
+              fullReasoning += rDelta;
               fullContent += delta;
-              assistantMsg.contentEl.innerHTML = renderMarkdown(fullContent) + '<span class="cursor-blink"></span>';
+              const box = assistantMsg.contentEl.querySelector('.thinking-box');
+              const keepOpen = box ? box.open : null;
+              assistantMsg.contentEl.innerHTML = answerHtml(fullReasoning, fullContent, true).html + '<span class="cursor-blink"></span>';
+              // Respect a fold the reader made while it streamed.
+              const nb = assistantMsg.contentEl.querySelector('.thinking-box');
+              if (nb && keepOpen !== null && splitThink(fullContent).answer.trim() === '') nb.open = keepOpen;
               messagesContainer.scrollTop = messagesContainer.scrollHeight;
             }
             if (chunk.router) {
@@ -3367,10 +3518,10 @@ async function sendMessage() {
           } catch (e) {}
         }
       }
-      if (!fullContent) {
+      if (!fullContent && !fullReasoning) {
         assistantMsg.contentEl.innerHTML = '<span style="color:var(--text-muted)">(Empty response from model)</span>';
       } else {
-        assistantMsg.contentEl.innerHTML = renderMarkdown(fullContent);
+        assistantMsg.contentEl.innerHTML = answerHtml(fullReasoning, fullContent, false).html;
       }
     } else {
       const data = await response.json();
@@ -3381,18 +3532,20 @@ async function sendMessage() {
         return;
       }
       const m0 = (data.choices && data.choices[0] && data.choices[0].message) || {};
-      fullContent = extractText(m0) || (typeof m0.content === 'string' ? m0.content : '');
+      fullContent = pickContent(m0);
+      fullReasoning = pickReasoning(m0);
       routerMeta = data.router;
       usage = data.usage || null;
-      if (!fullContent) {
+      if (!fullContent && !fullReasoning) {
         assistantMsg.contentEl.innerHTML = '<span style="color:var(--text-muted)">(Empty response from model)</span>';
       } else {
-        assistantMsg.contentEl.innerHTML = renderMarkdown(fullContent);
+        assistantMsg.contentEl.innerHTML = answerHtml(fullReasoning, fullContent, false).html;
       }
     }
 
-    if (fullContent && fullContent.trim()) {
-      history.push({ role: 'assistant', content: fullContent });
+    const finalAnswer = splitThink(fullContent).answer;
+    if (finalAnswer && finalAnswer.trim()) {
+      history.push({ role: 'assistant', content: finalAnswer });
     }
 
     if (routerMeta) {

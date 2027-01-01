@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from . import keychain, pricing
+from . import keychain, paused, pricing
 from .schemas import Capability, Tier
 
 log = logging.getLogger("waypost.registry")
@@ -265,6 +265,10 @@ class Offering:
         missing, the offering is not used. Silently getting a 401 on
         every request is worse than not having the candidate at all."""
         if not self.enabled:
+            return False
+        # Paused by the user on the Providers page: keeps its key, takes
+        # no traffic until resumed.
+        if paused.is_paused(self.provider):
             return False
         # candidate: discovered but never measured. quarantine: proven
         # broken twice. Neither may serve a user request; both are still

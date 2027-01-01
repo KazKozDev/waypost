@@ -22,7 +22,7 @@ search = ["mcp>=1.20"]
 # semantic cache, /v1/embeddings). The core works without them.
 ml = ["model2vec>=0.3"]
 # Cross-encoder to verify cache hits and /v1/rerank.
-rerank = ["sentence-transformers>=3.0"]
+rerank = ["sentence-transformers>=5.1", "transformers>=4.56"]
 # Context compression (LLMLingua-2). Enable only after your own measurements.
 compress = ["llmlingua>=0.2"]
 # Traffic-log clustering (scripts/cluster_logs.py).

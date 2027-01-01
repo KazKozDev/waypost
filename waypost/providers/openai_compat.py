@@ -188,6 +188,13 @@ def classify_error(
             # swarm describes its tools in text): the same model failure.
             "tool_use_failed",
             "model called a tool",
+            # Gemini rejects multi-turn tool_calls that lack its own
+            # thought_signature (e.g. from another model or OpenAI client).
+            "thought_signature",
+            # Strict OpenAI-compat hosts (e.g. Cloudflare) reject array
+            # content parts where a plain string is expected.
+            "type mismatch of '/messages",
+            "expected a string",
         )
     ):
         return ProviderError(Verdict.SWITCH, status, body[:300], 1.0)

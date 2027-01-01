@@ -13,6 +13,19 @@ import sys
 import time
 import uuid
 
+from .hive.ui_bridge import (
+    hive_add_agent,
+    hive_create_ui_run,
+    hive_events,
+    hive_is_apps_own,
+    hive_message,
+    hive_resume,
+    hive_running,
+    hive_status,
+    hive_stop,
+    hive_terminate,
+    is_hive_run,
+)
 from .store import RunStore
 
 
@@ -162,13 +175,20 @@ class SwarmService:
         (directory / "process.json").write_text(json.dumps({"pid": process.pid}))
 
     def create(self, task: str, *, model: str = "auto", privacy: str = "normal",
-               allow_python: bool = True) -> str:
+               allow_python: bool = True, engine: str = "swarm") -> str:
         if not task.strip():
             raise ValueError("Task must not be empty")
         if len(task) > 200_000:
             raise ValueError("Task is too long")
         if privacy not in {"normal", "strict"}:
             raise ValueError("Invalid privacy mode")
+        if engine == "hive":
+            run_id = uuid.uuid4().hex
+            directory = self.root / run_id
+            directory.mkdir()
+            (directory / "task.txt").write_text(task)
+            hive_create_ui_run(directory, task, base_url=self.base_url, privacy=privacy)
+            return run_id
         if importlib.util.find_spec("swarms") is None:
             raise RuntimeError("Swarms is not installed. Run: pip install -e '.[swarm]'")
         run_id = uuid.uuid4().hex
@@ -178,6 +198,27 @@ class SwarmService:
         RunStore(directory).event("user_task", text=task)
         self._launch(directory, model=model, privacy=privacy, allow_python=allow_python)
         return run_id
+
+    def add_agent(
+        self,
+        run_id: str,
+        *,
+        name: str | None = None,
+        role: str | None = None,
+        model: str | None = None,
+        brief: str | None = None,
+    ) -> dict:
+        directory = self.directory(run_id)
+        if not is_hive_run(directory):
+            raise RuntimeError("Adding agent tabs is supported only for Hive runs")
+        return hive_add_agent(
+            directory,
+            name=name,
+            role=role,
+            model=model,
+            brief=brief,
+            base_url=self.base_url,
+        )
 
     def _running(self, directory: Path) -> bool:
         path = directory / "process.json"
@@ -194,6 +235,8 @@ class SwarmService:
 
     def status(self, run_id: str, *, full_board: bool = False) -> dict:
         directory = self.directory(run_id)
+        if is_hive_run(directory):
+            return hive_status(run_id, directory, full_board=full_board)
         state_path = directory / "state.json"
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
         control = RunStore(directory).control()
@@ -201,9 +244,10 @@ class SwarmService:
         if status in {"starting", "running", "paused"} and not self._running(directory):
             status = "interrupted"
         board = state.get("board", [])
+        task_path = directory / "task.txt"
         return {"id": run_id, "status": status, "phase": state.get("phase"),
                 "round": state.get("round"), "calls": state.get("calls", 0),
-                "task": state.get("task") or (directory / "task.txt").read_text(),
+                "task": state.get("task") or (task_path.read_text() if task_path.exists() else ""),
                 "draft": state.get("draft", ""), "error": state.get("error"),
                 "paused": bool(control.get("paused")),
                 "pending_messages": control.get("messages", []),
@@ -239,14 +283,28 @@ class SwarmService:
         return view[-60:]
 
     def list_runs(self) -> list[dict]:
-        directories = sorted((p for p in self.root.iterdir() if p.is_dir() and RUN_ID.fullmatch(p.name)),
-                             key=lambda p: p.stat().st_mtime, reverse=True)
+        directories = sorted(
+            (
+                p for p in self.root.iterdir()
+                if p.is_dir() and RUN_ID.fullmatch(p.name)
+                and (
+                    is_hive_run(p)
+                    or (p / "state.json").exists()
+                    or (p / "task.txt").exists()
+                )
+            ),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         return [self.status(path.name) for path in directories[:30]]
 
     def events(self, run_id: str, offset: int = 0) -> dict:
         if offset < 0:
             raise ValueError("Invalid event offset")
-        path = self.directory(run_id) / "events.jsonl"
+        directory = self.directory(run_id)
+        if is_hive_run(directory):
+            return hive_events(directory, offset)
+        path = directory / "events.jsonl"
         if not path.exists():
             return {"events": [], "next_offset": 0}
         lines = path.read_text().splitlines()
@@ -281,6 +339,9 @@ class SwarmService:
         if not text.strip():
             raise ValueError("Message must not be empty")
         directory = self.directory(run_id)
+        if is_hive_run(directory):
+            hive_message(directory, text)
+            return
         store = RunStore(directory)
         store.update_control(message=text)
         store.event("user_message_queued", text=text)
@@ -297,6 +358,9 @@ class SwarmService:
 
     def interrupt(self, run_id: str):
         directory = self.directory(run_id)
+        if is_hive_run(directory):
+            hive_stop(directory)
+            return
         RunStore(directory).update_control(paused=False, interrupt=True)
         RunStore(directory).event("interrupt_requested")
 
@@ -321,6 +385,10 @@ class SwarmService:
         """The app is closing: every run at work stops with its work saved,
         to go on when the app opens again. Runs used to outlive the app and
         keep working, and waiting, with nobody there."""
+        hives = [d for d in self._run_dirs() if hive_is_apps_own(d) and hive_running(d)]
+        for directory in hives:
+            RunStore(directory).update_control(app_closed=True)
+        hive_terminate(hives, grace_s)
         live = [d for d in self._run_dirs() if self._running(d)]
         for directory in live:
             store = RunStore(directory)
@@ -345,7 +413,7 @@ class SwarmService:
                         break
             if (pid := self._pid(directory)) in self._processes:
                 self._processes.pop(pid).poll()
-        return [d.name for d in live]
+        return [d.name for d in [*hives, *live]]
 
     def resume_suspended(self) -> list[str]:
         """The app is open again: the runs it stopped on closing go on from
@@ -354,6 +422,11 @@ class SwarmService:
         for directory in self._run_dirs():
             store = RunStore(directory)
             if not store.control().get("app_closed") or self._running(directory):
+                continue
+            if is_hive_run(directory):
+                store.update_control(app_closed=False)
+                hive_resume(directory, self.base_url)
+                resumed.append(directory.name)
                 continue
             store.update_control(interrupt=False, app_closed=False)
             store.event("app_reopened")
@@ -364,6 +437,8 @@ class SwarmService:
     def delete(self, run_id: str):
         """Stop the run if it is still working, then remove it with its files."""
         directory = self.directory(run_id)
+        if is_hive_run(directory):
+            hive_stop(directory)
         if self._running(directory):
             pid = json.loads((directory / "process.json").read_text())["pid"]
             try:

@@ -47,6 +47,16 @@ class Settings(BaseSettings):
     # Binding beyond loopback without it refuses every remote request:
     # the provider keys live here, and an open port would lend them out.
     api_token: str = ""
+    # Web pages that may call the router besides those served from this
+    # machine: comma-separated origins, e.g. https://waypost.my.ts.net
+    allowed_origins: str = ""
+
+    @property
+    def allowed_origin_set(self) -> frozenset[str]:
+        return frozenset(
+            o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()
+        )
+
     manifest_path: Path = Path("config/providers.yaml")
     db_path: Path = Path("var/router.db")
     # Written by scripts/measure_beta.py; read by the setup page.

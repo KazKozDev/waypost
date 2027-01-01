@@ -693,6 +693,20 @@ def test_a_model_calling_a_tool_it_was_not_offered_hands_the_request_on():
     assert classify_error(400, body).verdict is Verdict.SWITCH
 
 
+def test_gemini_missing_thought_signature_and_cloudflare_array_content_switch():
+    from waypost.providers.openai_compat import Verdict, classify_error
+    gemini_body = (
+        '[{"error":{"code":400,"message":"Function call is missing a '
+        'thought_signature in functionCall parts."}}]'
+    )
+    cf_body = (
+        '{"errors":[{"message":"AiError: Bad input: Error: oneOf at \'/\' '
+        'not met, Type mismatch of \'/messages/0/content\', \'array\' not in \'string\'"}]}'
+    )
+    assert classify_error(400, gemini_body).verdict is Verdict.SWITCH
+    assert classify_error(400, cf_body).verdict is Verdict.SWITCH
+
+
 def test_new_family_local_model_beats_repeating_an_old_cloud_family(tmp_path):
     """Asked for a third opinion with llama and openai already heard, a live
     local qwen must come before llama again — the '2 of 3, got llama again'

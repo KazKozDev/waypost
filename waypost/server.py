@@ -463,7 +463,11 @@ async def lifespan(app: FastAPI):
     )
     log.info("embeddings: backend %s (dim=%d)", embeddings.backend, embeddings.dim)
     app.state.embeddings = embeddings
-    app.state.reranker = None
+    # Wired here, loaded on the first candidate it has to judge: the model
+    # takes ~2 GB, and most requests have nothing to compare with.
+    app.state.reranker = Reranker(model_name=settings.rerank_model)
+    if settings.enable_semantic_rerank:
+        app.state.semantic.reranker = app.state.reranker.as_verifier()
     app.state.discovery = startup_local_discovery
 
     # ------------------------------------------------------ control plane
@@ -641,8 +645,11 @@ async def lifespan(app: FastAPI):
         }
 
     async def job_purge():
-        removed = app.state.idempotency.purge()
-        return {"idempotency_removed": removed}
+        return {
+            "idempotency_removed": app.state.idempotency.purge(),
+            "exact_cache_removed": app.state.cache.purge(),
+            "semantic_cache_removed": app.state.semantic.purge(),
+        }
 
     control.add(
         "discovery",
@@ -798,12 +805,21 @@ class PathNormalizationMiddleware:
 
 
 _LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost"}
+_LOCAL_ORIGIN_RE = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"
+
+
+def _origin_allowed(origin: str) -> bool:
+    return bool(re.fullmatch(_LOCAL_ORIGIN_RE, origin)) or (
+        origin in settings.allowed_origin_set
+    )
 
 
 class RemoteTokenMiddleware:
     """Remote clients must present ROUTER_API_TOKEN as a Bearer token.
 
-    Loopback passes untouched. Settings are read per request so a test
+    Loopback needs no token, but a page open in the user's browser comes
+    from loopback too: a request carrying a foreign Origin is refused.
+    Programs send no Origin and are not affected. Settings are read per request so a test
     (or a reload) that swaps `settings` is honoured. With no token set,
     a remote client is refused only when the bind is not loopback, which
     is the only way one can arrive outside a test.
@@ -817,19 +833,25 @@ class RemoteTokenMiddleware:
             return await self.app(scope, receive, send)
         client = (scope.get("client") or ("", 0))[0]
         token = settings.api_token
-        if client in _LOOPBACK_CLIENTS or (
-            not token and settings.host in _LOOPBACK_CLIENTS
-        ):
-            return await self.app(scope, receive, send)
-        auth = dict(scope.get("headers") or []).get(b"authorization", b"")
+        headers = dict(scope.get("headers") or [])
+        auth = headers.get(b"authorization", b"")
         given = auth[7:] if auth[:7].lower() == b"bearer " else b""
         if token and hmac.compare_digest(given, token.encode()):
             return await self.app(scope, receive, send)
-        if scope["type"] == "websocket":
-            return await send({"type": "websocket.close", "code": 1008})
+        status = 401
         msg = ("invalid or missing bearer token" if token
                else "remote access needs ROUTER_API_TOKEN")
-        await JSONResponse(status_code=401, content={"error": msg})(
+        if client in _LOOPBACK_CLIENTS or (
+            not token and settings.host in _LOOPBACK_CLIENTS
+        ):
+            origin = headers.get(b"origin", b"").decode("latin-1")
+            if not origin or _origin_allowed(origin):
+                return await self.app(scope, receive, send)
+            status = 403
+            msg = f"origin {origin!r} is not allowed; see ROUTER_ALLOWED_ORIGINS"
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 1008})
+        await JSONResponse(status_code=status, content={"error": msg})(
             scope, receive, send)
 
 
@@ -839,7 +861,8 @@ app = FastAPI(title="waypost", version="0.1.0", lifespan=lifespan)
 app.add_middleware(RemoteTokenMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=sorted(settings.allowed_origin_set),
+    allow_origin_regex=_LOCAL_ORIGIN_RE,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -867,15 +890,6 @@ def get_embeddings(app_: FastAPI) -> EmbeddingService:
                 "to tune the semantic-cache threshold against"
             )
     return app_.state.embeddings
-
-
-def get_reranker(app_: FastAPI) -> Reranker:
-    if app_.state.reranker is None:
-        app_.state.reranker = Reranker(model_name=settings.rerank_model, enabled=True)
-        log.info("reranker: backend %s", app_.state.reranker.backend)
-        if settings.enable_semantic_rerank:
-            app_.state.semantic.reranker = app_.state.reranker.as_verifier()
-    return app_.state.reranker
 
 
 # ---------------------------------------------------------- hot path
@@ -1081,10 +1095,13 @@ async def run_chat(req: ChatRequest, meta: RouterMeta | None = None) -> dict:
     embedding = None
     namespace = _namespace(profile, req)
     if settings.enable_semantic_cache and cacheable(req):
-        get_reranker(app)  # wires the verifier to the cache
         embedding = await _embedding_for(req, profile)
         if embedding is not None:
-            hit = app.state.semantic.lookup(_query_text(req), embedding, namespace)
+            # In a thread: the verifier is a neural net, and its first call
+            # loads the model. Neither may stall the other requests.
+            hit = await asyncio.to_thread(
+                app.state.semantic.lookup, _query_text(req), embedding, namespace
+            )
             if hit is not None:
                 saved = pricing.calculate_savings(
                     hit.get("usage", {}).get("prompt_tokens", 0),
@@ -1178,8 +1195,11 @@ async def run_chat(req: ChatRequest, meta: RouterMeta | None = None) -> dict:
             if embedding is None:
                 embedding = await _embedding_for(req, profile)
             if embedding is not None:
-                stale = app.state.semantic.lookup_degraded(
-                    _query_text(req), embedding, namespace
+                stale = await asyncio.to_thread(
+                    app.state.semantic.lookup_degraded,
+                    _query_text(req),
+                    embedding,
+                    namespace,
                 )
                 if stale is not None:
                     log.warning(
@@ -1517,7 +1537,7 @@ async def health():
 
 
 def _get_providers_data(registry: Registry) -> dict[str, Any]:
-    from . import keys
+    from . import keys, paused
 
     all_offerings = registry.all()
     prov_list = []
@@ -1532,13 +1552,7 @@ def _get_providers_data(registry: Registry) -> dict[str, Any]:
         if has_key:
             configured_keys += 1
 
-        prov_offerings = [
-            o
-            for o in all_offerings
-            if o.provider.lower() == p_id.lower()
-            or (p_id == "gemini" and o.provider.lower() in ("gemini", "google"))
-            or (p_id == "github" and o.provider.lower() in ("github", "azure"))
-        ]
+        prov_offerings = [o for o in all_offerings if paused.page_id(o.provider) == p_id]
         usable_offerings = [o for o in prov_offerings if o.usable]
 
         prov_list.append(
@@ -1554,6 +1568,7 @@ def _get_providers_data(registry: Registry) -> dict[str, Any]:
                 "masked_key": keys.mask_key(active_key),
                 "models_count": len(prov_offerings),
                 "usable_models_count": len(usable_offerings),
+                "paused": paused.is_paused_id(p_id),
             }
         )
 
@@ -1623,6 +1638,28 @@ async def save_provider_key(payload: dict = Body(...)):
         "masked_key": keys.mask_key(api_key),
         "usable_count": usable_count,
     }
+
+
+@app.post("/v1/providers/pause")
+async def pause_provider(payload: dict = Body(...)):
+    """Pause or resume a provider: its key stays, its models take no traffic."""
+    from . import keys, paused
+
+    prov_id = str(payload.get("provider", "")).strip().lower()
+    known = {p["id"] for p in keys.PROVIDER_DEFS}
+    if prov_id not in known:
+        raise HTTPException(status_code=400, detail=f"unknown provider {prov_id!r}")
+    want = payload.get("paused")
+    if not isinstance(want, bool):
+        raise HTTPException(status_code=400, detail="paused must be true or false")
+
+    paused.set_paused(prov_id, want)
+    usable = sum(
+        1
+        for o in app.state.registry.all()
+        if paused.page_id(o.provider) == prov_id and o.usable
+    )
+    return {"status": "ok", "provider": prov_id, "paused": want, "usable_count": usable}
 
 
 @app.delete("/v1/providers/keys")
@@ -3870,15 +3907,34 @@ async def swarm_runs():
     return {"runs": app.state.swarm_service.list_runs()}
 
 
+# The four below are plain functions on purpose: they start and stop
+# processes, run git and call this same server over HTTP. FastAPI runs them
+# in a thread; on the event loop the server would wait for itself.
 @app.post("/v1/swarm/runs")
-async def swarm_create(payload: dict = Body(...)):
+def swarm_create(payload: dict = Body(...)):
     try:
         run_id = app.state.swarm_service.create(
             str(payload.get("task", "")), model=str(payload.get("model", "auto")),
             privacy=str(payload.get("privacy", "normal")),
-            allow_python=bool(payload.get("allow_python", True)))
+            allow_python=bool(payload.get("allow_python", True)),
+            engine=str(payload.get("engine", "hive")))
         return app.state.swarm_service.status(run_id)
     except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/v1/swarm/runs/{run_id}/agents")
+def swarm_add_agent(run_id: str, payload: dict = Body(default={})):
+    try:
+        app.state.swarm_service.add_agent(
+            run_id,
+            name=payload.get("name"),
+            role=payload.get("role"),
+            model=payload.get("model"),
+            brief=payload.get("brief"),
+        )
+        return app.state.swarm_service.status(run_id)
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -3899,7 +3955,7 @@ async def swarm_events(run_id: str, offset: int = 0):
 
 
 @app.delete("/v1/swarm/runs/{run_id}")
-async def swarm_delete(run_id: str):
+def swarm_delete(run_id: str):
     try:
         app.state.swarm_service.delete(run_id)
         return {"deleted": run_id}
@@ -3926,7 +3982,7 @@ async def swarm_pause(run_id: str):
 
 
 @app.post("/v1/swarm/runs/{run_id}/interrupt")
-async def swarm_interrupt(run_id: str):
+def swarm_interrupt(run_id: str):
     try:
         app.state.swarm_service.interrupt(run_id)
         return app.state.swarm_service.status(run_id)
@@ -4754,7 +4810,7 @@ async def rerank_endpoint(payload: dict = Body(...)):
         )
     top_n = int(payload.get("top_n") or len(documents))
     docs = [d if isinstance(d, str) else str(d.get("text", d)) for d in documents]
-    reranker = get_reranker(app)
+    reranker = app.state.reranker
     ranked = await asyncio.to_thread(reranker.rank, str(query), docs, top_n)
     app.state.metrics.inc("waypost_rerank_total", len(docs))
     return {

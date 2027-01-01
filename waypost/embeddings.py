@@ -24,12 +24,19 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import logging
 import re
+import struct
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 import numpy as np
+
+log = logging.getLogger("waypost.embeddings")
 
 DEFAULT_MODEL = "minishlab/potion-multilingual-128M"
 MAX_CHARS = 8000  # longer text is truncated: the tail barely affects the vector
@@ -71,14 +78,80 @@ class HashingEncoder:
         return np.stack([self._vector(t) for t in texts])
 
 
+def _mapped_static_model(model_name: str) -> Any | None:
+    """The model with its matrix mapped from the Hugging Face cache file.
+
+    from_pretrained copies the matrix (512 MB for the default model) onto
+    the heap. Mapped read-only it is the same numbers, but the pages belong
+    to the file: the kernel drops them under pressure instead of swapping.
+
+    Returns None when the model is not cached or is stored in any layout
+    other than a single float32 matrix.
+    """
+    from huggingface_hub import try_to_load_from_cache  # noqa: PLC0415
+    from model2vec import StaticModel  # noqa: PLC0415
+    from tokenizers import Tokenizer  # noqa: PLC0415
+
+    paths = [
+        try_to_load_from_cache(model_name, name)
+        for name in ("model.safetensors", "tokenizer.json", "config.json")
+    ]
+    if not all(isinstance(p, str) for p in paths):
+        return None
+    weights, tokenizer, config = paths
+
+    # safetensors: u64 header length, JSON header, then the raw tensors.
+    with open(weights, "rb") as f:
+        header_len = struct.unpack("<Q", f.read(8))[0]
+        header = json.loads(f.read(header_len))
+    tensors = {k: v for k, v in header.items() if k != "__metadata__"}
+    if set(tensors) != {"embeddings"} or tensors["embeddings"]["dtype"] != "F32":
+        return None
+    spec = tensors["embeddings"]
+    matrix = np.memmap(
+        weights,
+        dtype="<f4",
+        mode="r",
+        offset=8 + header_len + spec["data_offsets"][0],
+        shape=tuple(spec["shape"]),
+    )
+    return StaticModel(
+        matrix,
+        Tokenizer.from_file(tokenizer),
+        config=json.loads(Path(config).read_text(encoding="utf-8")),
+    )
+
+
+def _load_static_model(model_name: str) -> Any:
+    from model2vec import StaticModel  # noqa: PLC0415
+
+    try:
+        model = _mapped_static_model(model_name)
+    except Exception as exc:  # noqa: BLE001 - the regular loader still works
+        log.warning("could not map %s, loading it into memory: %s", model_name, exc)
+        model = None
+    return model if model is not None else StaticModel.from_pretrained(model_name)
+
+
+_static_models: dict[str, Any] = {}
+_static_lock = threading.Lock()
+
+
+def shared_static_model(model_name: str = DEFAULT_MODEL) -> Any:
+    """One copy of the model per process. The classifier and the embedding
+    service both need it, and each used to load its own."""
+    with _static_lock:
+        if model_name not in _static_models:
+            _static_models[model_name] = _load_static_model(model_name)
+        return _static_models[model_name]
+
+
 class StaticEncoder:
     """model2vec. Loaded lazily: downloading the model must not happen on
     package import."""
 
     def __init__(self, model_name: str = DEFAULT_MODEL):
-        from model2vec import StaticModel  # noqa: PLC0415
-
-        self._model = StaticModel.from_pretrained(model_name)
+        self._model = shared_static_model(model_name)
         self.name = f"model2vec:{model_name}"
         self.dim = int(self._model.dim)
 

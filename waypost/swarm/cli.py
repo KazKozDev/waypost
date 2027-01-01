@@ -51,8 +51,13 @@ def main(argv=None):
     resume.add_argument("--base-url", help="Waypost router to use instead of the saved one")
     status = commands.add_parser("status")
     status.add_argument("run_dir", type=Path)
+    from .hive.cli import handle_hive_args, register_hive_parser
+
+    register_hive_parser(commands)
     args = parser.parse_args(argv)
     try:
+        if args.command == "hive":
+            return handle_hive_args(args)
         if args.command == "status":
             state = RunStore(args.run_dir).load()
         elif args.command == "resume":

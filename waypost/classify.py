@@ -21,7 +21,7 @@ from functools import lru_cache
 
 from .schemas import Capability, ChatRequest, RequestProfile, Tier
 from .request_view import REPRESENTATION_VERSION, bounded, build_request_view
-from .embeddings import HashingEncoder
+from .embeddings import DEFAULT_MODEL, HashingEncoder, shared_static_model
 
 CODE_RE = re.compile(r"```|\bdef \b|\bclass \b|=>|;\s*$|</\w+>", re.M)
 MATH_RE = re.compile(r"[∫∑√±≈≤≥]|\\frac|\$\$|\b\d+\s*[\*/\^]\s*\d+")
@@ -220,9 +220,7 @@ def _static_encoder():
     """potion-multilingual-128M: static embeddings, no forward pass,
     multilingual support is mandatory for mixed ru/en traffic."""
     try:
-        from model2vec import StaticModel
-
-        return StaticModel.from_pretrained("minishlab/potion-multilingual-128M")
+        return shared_static_model(DEFAULT_MODEL)
     except Exception:
         return None
 
