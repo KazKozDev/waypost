@@ -72,6 +72,9 @@ class Offering:
     # only while the key's stated limits are within the manifest's, which
     # records the free plan: None = not seen yet, so paid (fail-closed).
     list_prices: bool = False
+    # The manifest states that the provider serves this without a key or an
+    # account, so a price in its catalogue cannot be charged to anyone.
+    keyless: bool = False
     plan_free: bool | None = None
 
     # Limits. None = unlimited (a local model).
@@ -368,6 +371,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         free_source=verdict.source.value,
         free_detail=verdict.detail,
         list_prices=provider.get("list_prices", False),
+        keyless=provider.get("keyless", False),
         limit_rpm=limits.get("rpm"),
         limit_rpd=limits.get("rpd"),
         limit_tpm=limits.get("tpm"),
