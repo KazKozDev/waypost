@@ -226,6 +226,12 @@ providers:
         caps: [tools, json, stream]
         quality_score: 0.7
         ttft_p50_ms: 600
+      - id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.7
+        ttft_p50_ms: 1500
       - id: poolside/laguna-xs-2.1
         tier: M
         ctx_window: 131072
@@ -300,6 +306,12 @@ providers:
         quality_score: 0.78
         ttft_p50_ms: 850
       # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: gemini-3-flash-preview
+        tier: M
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.78
+        ttft_p50_ms: 1300
       - id: gemini-3.5-flash-lite
         tier: M
         ctx_window: 1048576
@@ -350,6 +362,47 @@ providers:
         quality_score: 0.72
         quality: { chat: 0.75, extraction: 0.74, code: 0.66, reasoning: 0.70 }
         ttft_p50_ms: 1100
+
+  # ------------------------------------------------------------- OVHcloud
+  # No key, no account: nobody to bill, whatever price /models lists.
+  # Measured 2027-01-01 from x-ratelimit-limit-*: qwen3.8-27b has 2 RPM per
+  # IP; 11 other chat models give ONE request a YEAR, so they stay out.
+  # Do not add a key here: with a key every request is billed.
+  - name: ovhcloud
+    keyless: true
+    base_url: https://oai.endpoints.kepler.ai.cloud.ovh.net/v1
+    trains_on_data: true     # the docs promise no storage, not "no training"
+    free: true
+    discover: false
+    limits: { rpm: 2 }
+    models:
+      - id: Qwen3.8-27B
+        tier: M
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.8
+        ttft_p50_ms: 1400
+
+  # ------------------------------------------------------------ Kilo Code
+  # No key. Its router picks a free model per request, so the model behind
+  # the name changes. 200 requests an hour per IP by its docs; the catalogue
+  # says mayTrainOnYourPrompts.
+  - name: kilo
+    keyless: true
+    base_url: https://api.kilo.ai/api/gateway
+    trains_on_data: true
+    free: true
+    discover: false
+    limits: { rpm: 3 }
+    models:
+      - id: kilo-auto/free
+        tier: M
+        ctx_window: 131072
+        max_output: 32768
+        caps: [tools, json, stream]
+        quality_score: 0.7
+        ttft_p50_ms: 1500
 
   # ------------------------------------------------- Cloudflare Workers AI
   # Checked 2026-11-18 on developers.cloudflare.com: OpenAI-compatible at
