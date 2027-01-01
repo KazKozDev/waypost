@@ -3,7 +3,8 @@ import { $, escapeHtml, growing, icon } from './core.js';
 import { renderMarkdown } from './markdown.js';
 import { onStatus, policyText, refreshStatus, spentText } from './status.js';
 import { payloadContent, sentFilesHtml, takeFiles, wireFiles } from './chat-files.js';
-import { requestFields, searchActive } from './chat-options.js';
+import { prepareMoA } from './moa.js';
+import { moaPlan, requestFields, searchActive } from './chat-options.js';
 import { routeClicks, routeHtml, searchLiveHtml } from './chat-route.js';
 
 const chat = $('chat'), list = $('messages-list'), scroller = $('messages-container');
@@ -56,7 +57,7 @@ function restoreSession() {
     if (item.role === 'user') { addUser(item.text || '', item.attachments); continue; }
     const message = addAssistant();
     message.content.innerHTML = item.text ? answerHtml('', item.text, false) : EMPTY;
-    if (item.router) message.meta.innerHTML = routeHtml(item.router, item.usage);
+    message.meta.innerHTML = answerMeta(item);
   }
   toBottom();
 }
@@ -67,6 +68,14 @@ function addUser(text, files) {
   row.className = 'message user';
   row.innerHTML = sentFilesHtml(files) + escapeHtml(text);
   list.append(row);
+}
+function answerMeta({router, usage, moa}) {
+  const route = routeHtml(router, usage);
+  if (!moa) return route;
+  const warning = moa.failed.length ? ' · ' + moa.failed.length + ' failed drafts' : '';
+  return '<details class="caption"><summary>MoA · ' + moa.authors.length + ' × ' + moa.layers +
+    ' + 1' + warning + (route ? ' · Final call stats below' : '') + '</summary>' +
+    [...moa.authors, ...moa.failed].map(escapeHtml).join('<br>') + '</details>' + route;
 }
 function addAssistant() {
   const row = document.createElement('div');
@@ -134,9 +143,33 @@ function setGenerating(on) {
   sendButton.setAttribute('aria-label', on ? 'Stop' : 'Send');
 }
 
+async function draft(fields, signal) {
+  const response = await fetch('/v1/chat/completions', {
+    method: 'POST', signal, body: JSON.stringify(fields), headers: {'Content-Type': 'application/json'},
+  });
+  const body = await response.json();
+  if (!response.ok || body.error) throw new Error(errorText(body.error || body.detail || response.statusText));
+  return splitThink(pickContent(body.choices?.[0]?.message || {})).answer;
+}
+
 async function streamInto(message, answer, signal) {
   const payload = {...requestFields(), messages: history.filter(m => m?.content), stream: true, stream_options: {include_usage: true}};
-  const response = await fetch(searchActive() ? '/v1/chat/search' : '/v1/chat/completions', {
+  const plan = moaPlan();
+  if (plan) {
+    try {
+      const result = await prepareMoA(plan, payload.messages, signal, draft, status => {
+        message.content.textContent = status;
+        if (follow()) toBottom();
+      });
+      Object.assign(payload, result.fields);
+      answer.moa = {authors: plan.authors, layers: plan.layers, failed: result.failed};
+    } catch (error) {
+      if (signal.aborted) throw error;
+      message.content.innerHTML = failureHtml('MoA · ' + error.message);
+      return false;
+    }
+  }
+  const response = await fetch(!plan && searchActive() ? '/v1/chat/search' : '/v1/chat/completions', {
     method: 'POST', signal, body: JSON.stringify(payload),
     headers: {'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', 'X-Waypost-Meta': '1'},
   });
@@ -205,11 +238,11 @@ async function send() {
     if (!await streamInto(message, answer, controller.signal)) return;
     const stick = follow();
     message.content.innerHTML = answer.content || answer.reasoning ? answerHtml(answer.reasoning, answer.content, false) : EMPTY;
-    if (answer.router) message.meta.innerHTML = routeHtml(answer.router, answer.usage);
+    message.meta.innerHTML = answerMeta(answer);
     if (stick) toBottom();
     const final = splitThink(answer.content).answer;
     if (final.trim()) history = [...history, {role: 'assistant', content: final}];
-    transcript = [...transcript, {role: 'assistant', text: answer.content, router: answer.router, usage: answer.usage}];
+    transcript = [...transcript, {role: 'assistant', text: answer.content, router: answer.router, usage: answer.usage, moa: answer.moa}];
     saveSession();
     refreshStatus();  // spend and quota moved
   } catch (err) {

@@ -63,3 +63,14 @@
 
 /* Files */
 @media (max-width: 700px) { .chat-scroll { padding: 20px 16px 36px; } .chat-dock { padding: 8px 12px 12px; } .message.user { max-width: 92%; } #mode-label { max-width: 150px; } }
+
+#moa-dialog { width: min(500px, calc(100vw - 24px)); }
+#moa-dialog h3 { margin: 16px 0 6px; }
+#moa-dialog label { display: flex; align-items: center; gap: 10px; padding: 6px 2px; font-size: 13px; overflow-wrap: anywhere; }
+#moa-filter { width: 100%; }
+#moa-authors { max-height: min(220px, 26vh); overflow: auto; margin: 6px 0 12px; }
+#moa-authors label { cursor: pointer; }
+#moa-authors label:hover { background: #343437; }
+#moa-authors input { flex: none; accent-color: var(--champagne); }
+#moa-dialog select { min-width: 0; margin-left: auto; color-scheme: dark; }
+#moa-count, #moa-apply { color: var(--champagne); }

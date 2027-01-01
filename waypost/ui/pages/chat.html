@@ -32,3 +32,15 @@
   <input class="input" id="model-filter" placeholder="Find a model" aria-label="Find a model" autocomplete="off" data-keep>
   <div id="model-list"></div>
 </div>
+<dialog id="moa-dialog" aria-labelledby="moa-title">
+  <h2 id="moa-title">MoA · Mixture of Agents</h2>
+  <p>Independent drafts → shared revisions → one final answer</p>
+  <p>Each selected model receives the conversation and attachments. Later layers and the aggregator also receive the previous drafts. Cloud models may incur charges.</p>
+  <h3>Authors</h3>
+  <input class="input" type="search" id="moa-filter" aria-label="Filter authors" placeholder="Find a model">
+  <div id="moa-authors"></div>
+  <label>Layers<select id="moa-layers" class="input"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <label>Aggregator<select id="moa-editor" class="input"></select></label>
+  <p id="moa-count" aria-live="polite"></p>
+  <form method="dialog"><button class="pill" value="cancel">Cancel</button><button class="pill" id="moa-apply" value="apply">Use MoA</button></form>
+</dialog>

@@ -2,18 +2,21 @@
 import { $, closeMenu, escapeHtml, icon, openMenu, store } from './core.js';
 import { onStatus } from './status.js';
 
-// Each mode is a real request field, so the label never promises what the
-// router does not do. Smart also lifts reasoning models off their minimal
-// effort (thinking_mode).
+// MoA coordinates multiple ordinary requests. Other modes set router fields.
 const MODES = {
   auto: {label: 'Auto', note: 'The router picks by task', fields: {}},
   fast: {label: 'Fast', note: 'Small, quick models', fields: {tier_hint: 'S'}},
   smart: {label: 'Smart', note: 'Large models, thinking on', fields: {tier_hint: 'L', thinking_mode: true}},
   local: {label: 'Local only', note: 'Never leaves this Mac', fields: {profile: 'privacy_only'}},
+  moa: {label: 'MoA', note: 'Choose authors, layers and aggregator', fields: {}},
   private: {label: 'Private', note: 'No providers that train on data', fields: {privacy: 'strict'}},
 };
 const MODE_KEY = 'waypost.chat.mode', SEARCH_KEY = 'waypost.chat.search';
-let mode = MODES[store.get(MODE_KEY)] ? store.get(MODE_KEY) : 'auto';
+const savedMode = store.get(MODE_KEY);
+let mode = savedMode !== 'moa' && Object.hasOwn(MODES, savedMode) ? savedMode : 'auto';
+// A multi-call mode requires an explicit selection on each page load.
+let moa = null;
+export const moaPlan = () => mode === 'moa' ? moa : null;
 let model = 'auto', models = [];
 let searchWanted = store.get(SEARCH_KEY) === '1', searchStatus = null;
 
@@ -23,6 +26,11 @@ export const requestFields = () => ({model, ...MODES[mode].fields});
 function drawMode() {
   $('mode-label').textContent = model === 'auto' ? MODES[mode].label : (mode === 'auto' ? '' : MODES[mode].label + ' · ') + model;
   $('mode-button').title = model === 'auto' ? MODES[mode].note : 'Pinned: ' + model;
+  $('model-open').hidden = mode === 'moa';
+  if (mode === 'moa') {
+    $('mode-label').textContent = 'MoA · ' + moa.authors.length + ' × ' + moa.layers + ' + 1';
+    $('mode-button').title = 'Aggregator · ' + moa.editor;
+  }
   $('mode-list').innerHTML = Object.entries(MODES).map(([key, m]) =>
     '<button class="item" type="button" role="menuitemradio" aria-checked="' + (key === mode) + '" data-mode="' + key + '"><span>' + m.label +
     '<small>' + m.note + '</small></span><span class="end">' + (key === mode ? icon('check', 'small') : '') + '</span></button>').join('');
@@ -47,6 +55,12 @@ function announceModel() {
 $('mode-list').addEventListener('click', e => {
   const item = e.target.closest('[data-mode]');
   if (!item) return;
+  if (item.dataset.mode === 'moa') {
+    e.stopPropagation();
+    closeMenu();
+    configureMoA();
+    return;
+  }
   mode = item.dataset.mode;
   store.set(MODE_KEY, mode);
   drawMode();
@@ -74,10 +88,60 @@ onStatus(({pricing}) => {
   if (!announced) { announced = true; announceModel(); }
 });
 
+const dialog = $('moa-dialog'), authors = $('moa-authors');
+const selectedAuthors = () => [...authors.querySelectorAll('input:checked')].map(el => el.value);
+function countCalls() {
+  const n = selectedAuthors().length, layers = Number($('moa-layers').value);
+  $('moa-apply').disabled = n < 2;
+  $('moa-count').textContent = n < 2 ? 'Select at least two available models.' :
+    n + ' authors × ' + layers + ' layers + 1 aggregator = ' + (n * layers + 1) + ' requests per message';
+}
+function configureMoA() {
+  // Spread the initial selection across providers where possible.
+  const first = models.filter((m, i) => models.findIndex(other => other.provider === m.provider) === i);
+  const defaults = [...new Set([...first, ...models])].slice(0, 3);
+  const selected = moa?.authors || defaults.map(m => m.id);
+  const editor = moa?.editor || defaults.find(m => m.tier === 'L')?.id || defaults[0]?.id;
+  authors.replaceChildren();
+  $('moa-editor').replaceChildren();
+  $('moa-filter').value = '';
+  $('moa-layers').value = moa?.layers || 2;
+  authors.scrollTop = 0;
+  for (const m of models) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = m.id;
+    box.checked = selected.includes(m.id);
+    const name = m.id + ' · ' + m.billing;
+    label.append(box, name);
+    authors.append(label);
+    $('moa-editor').add(new Option(name, m.id, false, m.id === editor));
+  }
+  countCalls();
+  dialog.returnValue = '';
+  dialog.showModal();
+}
+$('moa-filter').addEventListener('input', e => {
+  const query = e.target.value.trim().toLowerCase();
+  for (const row of authors.children) row.hidden = !row.textContent.toLowerCase().includes(query);
+});
+dialog.addEventListener('change', countCalls);
+dialog.addEventListener('close', () => {
+  if (dialog.returnValue !== 'apply') return;
+  moa = {authors: selectedAuthors(), layers: Number($('moa-layers').value), editor: $('moa-editor').value};
+  model = 'auto';
+  mode = 'moa';
+  drawMode();
+  drawSearch();
+  announceModel();
+  $('chat-input').focus();
+});
+
 // ---- web search (MCP, server side) ----
 // The item says why it cannot be used rather than hiding: a mode that keeps
 // the question here, a server not configured, or one that failed to start.
 function searchBlockedReason() {
+  if (mode === 'moa') return 'Off in MoA';
   if (mode === 'local') return 'Off in Local only: the query would leave this Mac';
   if (mode === 'private') return 'Off in Private: the query would go to a search engine';
   if (!searchStatus) return 'Checking…';
