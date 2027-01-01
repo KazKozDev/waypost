@@ -1,4 +1,4 @@
-# Waypost — LLM router for free tiers with an OpenAI-compatible API
+# Waypost — LLM router for free tiers
 
 Point your apps at one local address and let it find a free model that still has quota.
 
