@@ -1,0 +1,162 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waypost · Брендбук приложения</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#242425;color:var(--ink);font:18px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+main{width:1280px;margin:auto}section{width:1280px;height:800px;padding:48px 68px;margin:26px 0;background:var(--glass);position:relative;overflow:hidden;break-after:page;isolation:isolate}
+section:last-child{break-after:auto}header,footer,.row,.logo,.btn,.switch,.send,.nav,.bar{display:flex;align-items:center}
+header,footer,.bar{justify-content:space-between}header,footer{font:14px var(--mono);letter-spacing:.04em}
+footer{position:absolute;bottom:40px;left:68px;right:68px;color:var(--ash);border-top:1px solid var(--seam);padding-top:18px}
+.logo{gap:10px;font:400 18px var(--sans);letter-spacing:-.02em}.logo img{width:25px}header b{font-weight:400}
+h1,h2,h3,p{margin:0}h1{font-size:86px;letter-spacing:-.035em;font-weight:400;line-height:1.04}
+h2{font-size:42px;letter-spacing:-.03em;font-weight:350;line-height:1.08;margin:63px 0 28px}
+h3{font-size:21px;letter-spacing:-.025em;font-weight:400}p{color:var(--ash);max-width:640px;margin:12px 0 24px;text-wrap:pretty}
+small,.mono{font:15px/1.45 var(--mono);color:var(--ash)}.tick{display:inline-block;background:var(--champagne);width:28px;height:7px;border-radius:4px;vertical-align:middle;margin-right:12px}
+.cover{background:#000}.cover>img{width:810px;position:absolute;top:-8px;right:-22px;z-index:-1}
+.cover h1{margin-top:235px}.cover p{font-size:22px;letter-spacing:-.025em}.cols{display:grid;grid-template-columns:1fr 1fr;gap:68px}
+.diagram{height:400px;background:linear-gradient(#2b2b2b 1px,transparent 1px),linear-gradient(90deg,#2b2b2b 1px,transparent 1px);background-size:20px 20px;display:grid;place-items:center}
+.diagram img{width:320px}.row{gap:22px}.block{border-top:1px solid var(--seam);padding:19px 0}
+.palette{display:flex;margin:38px 0 26px}.swatch{flex:1;height:224px;padding:20px;display:flex;flex-direction:column;justify-content:space-between;border:1px solid #0000000a;font-size:16px;font-weight:400}
+.swatch span{font:16px var(--mono)}.three{display:grid;grid-template-columns:repeat(3,1fr);gap:38px}
+.three p{font-size:18px}.porcelain{background:var(--recess)}.porcelain .block{border-color:#39393b}
+.btn,.switch,.send{border:0;font:400 14px var(--sans);color:var(--ink);height:44px;justify-content:center;gap:8px;padding:0 20px;border-radius:24px;box-shadow:var(--rim);background:var(--face)}
+.switch{box-shadow:var(--well);background:#141415;gap:0;padding:4px}.switch span,.switch b{padding:7px 22px;line-height:22px;color:var(--ash)}
+.switch b{background:var(--face);box-shadow:var(--rim);border-radius:26px;font-weight:400;color:var(--ink)}
+.send{background:var(--champagne);width:42px;height:42px;padding:0;color:#131313;font-size:23px}
+.input{background:var(--face);border-radius:28px;border:1px solid #38383a;padding:22px;box-shadow:var(--lift);font-size:16px;color:var(--ash)}
+.input .bar{margin-top:30px;font-size:15px}.spec{display:grid;grid-template-columns:2fr 1fr;align-items:center;border-bottom:1px solid var(--seam);padding:18px 0}.spec small{text-align:right}
+.sheet{background:var(--panel);border-radius:24px;box-shadow:var(--lift);padding:22px 26px}
+.window{width:100%;height:558px;font-size:14px}
+.nav{height:74px;padding:0 26px;display:grid;grid-template-columns:1fr auto 1fr}
+.nav .switch{height:38px;font-size:13px}.nav .switch>*{padding:4px 22px}.nav .logo{font-size:16px}.nav .logo img{width:22px}
+.nav .right{justify-self:end;gap:16px;font-size:14px}.knob{height:36px;width:36px;padding:0;font-size:18px;letter-spacing:1px}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--ready);margin-right:7px}
+.window .input{width:670px;margin:auto;font-size:15px;padding:17px 19px;border-radius:24px}.input .bar{margin-top:23px}.window .send{width:36px;height:36px;font-size:20px}
+.mock{background:#141415}.mock h3{margin:26px 0 20px;font-size:23px;letter-spacing:-.02em}
+.mock footer{border:0;bottom:32px}.center{text-align:center}.face{width:143px;display:block;margin:auto;}.center h3{font-size:23px;margin:4px auto 24px}
+.workspace{display:grid;grid-template-columns:1fr 282px;height:484px;border-top:1px solid var(--seam)}
+.activity{padding:30px 42px}.activity h3{margin:0 0 22px;font-size:22px}
+.activity .spec{grid-template-columns:70px 1fr;padding:12px 0;gap:18px}.activity .spec small{text-align:left;font-size:13px}
+.activity .spec div{line-height:1.45}.activity .spec strong{display:block;font-weight:400}.aside{padding:27px 24px;background:#121213}.aside .bar{padding:11px 0}.aside small{font-size:13px}.aside .block{padding:12px 0;margin-top:8px}
+.activity .input{position:absolute;left:40px;bottom:29px;width:778px;display:flex;align-items:center;justify-content:space-between;padding:12px 15px 12px 20px}
+.report{max-width:900px;margin:15px auto}.report .sheet{padding:0 24px}
+.report .sheet .bar{padding:15px 0;border-bottom:1px solid var(--border-light,#39393a)}.report .bar:last-child{border:0}.report h3{margin:0 0 18px}
+.report .bar span{color:var(--ash);font-size:15px}.report .switch{height:38px;font-size:14px}.report .switch>*{padding:4px 15px}
+section:is(:nth-child(4),:nth-child(5),:nth-child(10)) .cols p{font-size:18px;margin:10px 0 16px} section:nth-child(10) .block{padding:16px 0}section:nth-child(5) .block{padding:15px 0} .cover>img{mask-image:linear-gradient(90deg,transparent,#000 12%)} @page{size:1280px 800px;margin:0}@media print{body{background:#111;print-color-adjust:exact;-webkit-print-color-adjust:exact}section{margin:0}main{zoom:1!important}}
+b,strong{font-weight:450}.spec b:first-child{font-weight:400}.spec:first-child b:first-child{font-weight:350}
+h1,.center h3{font-weight:350}.center h3{margin-top:12px}.window{font-size:14px}.window .switch b,.switch b{background:#333336;font-weight:400}.window .logo{font-size:16px}.activity h3{font-size:20px;font-weight:400}.cover p{font-weight:350}.window .sheet{background:#151516}.face{width:124px}.swatch{border-color:#ffffff12}.diagram img{width:260px}.report .bar span{font-size:13px}
+.window.casing .workspace{height:476px}.window.casing .activity .input{width:calc(100% - 362px)}.window.casing .aside{background:#121213}</style>
+<main>
+<section class="cover">
+<header><b><i class="tick"></i>WAYPOST / MACOS</b><span>ВИЗУАЛЬНАЯ СИСТЕМА　 02</span></header>
+<img src="ceramic.png" alt="Рельефный керамический перекрёсток Waypost">
+<h1>Waypost</h1><p>Брендбук приложения</p>
+<footer><span>ЧЁРНОЕ СТЕКЛО　 /　 КОНЦЕПЦИЯ 02</span><span>ДЛЯ ОБСУЖДЕНИЯ</span></footer>
+</section>
+<section>
+<header><div class="logo"><img src="mark.svg">Waypost</div><b>01　 /　 ЗНАК</b></header>
+<h2>Перекрёсток</h2>
+<div class="cols"><div><div class="diagram"><img src="mark.svg"></div><small>Сетка 32 × 32　 /　 Ширина дороги 10　 /　 Прорезь 2</small></div>
+<div><h3>Четыре пути, один центр</h3><p>По форме знака видно, что делает Waypost. Запрос входит с одной стороны, а роутер выбирает, куда его направить.</p>
+<div class="block row"><img src="mark.svg" width="18"><img src="mark.svg" width="32"><img src="mark.svg" width="56"><small>18　 /　 32　 /　 56 px</small></div>
+<p>Для строки меню используем одноцветный силуэт. Оставляем вокруг него свободное поле в половину ширины дороги.</p>
+<div class="row"><img src="face.png" width="104"><span>Объёмный знак появляется один раз на стартовом экране. Керамический кант огибает стеклянную поверхность.</span></div></div></div>
+<footer><span>ЗНАК И МАСШТАБ</span><span>02</span></footer>
+</section>
+<section>
+<header><div class="logo"><img src="mark.svg">Waypost</div><b>02　 /　 ЦВЕТ</b></header>
+<h2>Стекло и керамика</h2><p style="max-width:none">Глубокий чёрный фон, мягкий графит и тёплый оттенок шампань.</p>
+<div class="palette">
+<div class="swatch" style="background:#000">Стекло<span>#000000</span></div>
+<div class="swatch" style="background:#121213">Корпус<span>#121213</span></div>
+<div class="swatch" style="background:#202023">Графит<span>#202023</span></div>
+<div class="swatch" style="background:#aeaca9;color:#121213">Дымка<span>#AEACA9</span></div>
+<div class="swatch" style="background:#e7e5e2;color:#121213">Шёлк<span>#E7E5E2</span></div>
+<div class="swatch" style="background:#ddcdb9;color:#121213">Шампань<span>#DDCDB9</span></div>
+</div>
+<div class="three"><div><h3>Поверхность</h3><p>Чёрное поле для работы. На графите размещаем ввод и команды. Тонкий блик подчёркивает край.</p></div>
+<div><h3>Текст</h3><p>Шёлк для чтения, дымка для подписей и времени. Контраст мелкого текста от 4,5 к 1.</p></div>
+<div><h3>Состояния</h3><p><b style="color:var(--ready)">Готов</b>　 <b style="color:var(--wait)">Ожидает</b>　 <b style="color:var(--error)">Ошибка</b><br>Статус подписываем словами. Тёплая керамика отмечает главное действие.</p></div></div>
+<footer><span>ПАЛИТРА　 /　 ЧЁРНОЕ СТЕКЛО И КЕРАМИКА</span><span>03</span></footer>
+</section>
+<section>
+<header><div class="logo"><img src="mark.svg">Waypost</div><b>03　 /　 ТИПОГРАФИКА</b></header>
+<h2>Одна шкала на весь интерфейс</h2>
+<div class="cols"><div><div style="font-size:112px;font-weight:400;letter-spacing:-.075em;line-height:1.2">Aa Яя</div>
+<h3>SF Pro</h3><p>Системный шрифт macOS. В браузере используем системную гарнитуру платформы. Заголовки сближаем на 2%.</p>
+<div class="block mono" style="font-size:21px;color:var(--ink)">GET /v1/models　 240 ms</div><p>SF Mono для кода, длительности и идентификаторов.</p></div>
+<div><div class="spec"><b style="font-size:23px;letter-spacing:-.03em">Новая задача</b><small>23 / 30 · 350</small></div>
+<div class="spec"><b style="font-size:18px">Заголовок</b><small>18 / 24 · 400</small></div>
+<div class="spec"><span style="font-size:15px">Ответ модели и ввод</span><small>15 / 23 · 400</small></div>
+<div class="spec"><span style="font-size:13px;font-weight:400">Навигация</span><small>13 / 18 · 400</small></div>
+<div class="spec"><span style="font-size:12px">Время и статус</span><small>12 / 16 · 400</small></div>
+<p>Действие называем глаголом. Для ошибки указываем, что произошло и как продолжить.</p></div></div>
+<footer><span>РАЗМЕР / ИНТЕРЛИНЬЯЖ · НАСЫЩЕННОСТЬ</span><span>04</span></footer>
+</section>
+<section class="porcelain">
+<header><div class="logo"><img src="mark.svg">Waypost</div><b>04　 /　 ЭЛЕМЕНТЫ</b></header>
+<h2>Три уровня поверхности</h2>
+<div class="cols"><div>
+<div class="block"><small>01　 /　 УГЛУБЛЕНИЕ</small><div class="row" style="margin:22px 0"><div class="switch"><b>Chat</b><span>Swarm</span></div><div class="switch"><span>Chat</span><b>Swarm</b></div></div>
+<p>Общая выемка объединяет два режима. Поднята только выбранная половина.</p></div>
+<div class="block"><small>02　 /　 НАЖАТИЕ</small><div class="row" style="margin:22px 0"><div class="btn">New task</div><div class="btn knob">•••</div><div class="send">↑</div></div>
+<p>Один главный акцент на экран. Размер кнопки 36 px, на сенсорном экране область нажатия от 44 px.</p></div></div>
+<div><div class="block"><small>03　 /　 ПОЛЕ ВВОДА</small>
+<div class="input" style="margin:24px 0">Describe a task…<div class="bar"><span>Auto　⌄</span><div class="send">↑</div></div></div>
+<p>Графит отделяет ввод от рабочих данных. Списки и текст остаются плоскими.</p></div>
+<div class="block"><h3>Ритм и движение</h3><p>Шаг 4 px. Отступы 8, 12, 16, 24 и 32 px. Панель появляется за 160 мс. При уменьшении движения переход отключён.</p></div></div></div>
+<footer><span>РАДИУСЫ　 /　 18 PX КНОПКА　 24 PX ПОЛЕ　 40 PX ОКНО МАКЕТА</span><span>05</span></footer>
+</section>
+<!-- Mockups -->
+<section class="mock"><header><b>05　 /　 CHAT</b><span>МАКЕТ　 ·　 ПРИМЕР ДАННЫХ</span></header><h3>Первый запрос</h3><div class="window casing"><div class="nav"><div class="logo"><img src="mark.svg">Waypost</div><div class="switch"><b>Chat</b><span>Swarm</span></div><div class="right row"><span><i class="dot"></i>3 ready</span><div class="btn knob"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></div></div></div><div class="center" style="padding-top:27px"><img class="face" src="face.png"><h3>What can I help with?</h3></div>
+<div class="input">Message Waypost…<div class="bar"><span style="display:flex;align-items:center;gap:14px"><b style="font-size:22px;font-weight:400">＋</b> Auto ⌄</span><div class="send">↑</div></div></div>
+<div class="center" style="color:var(--ash);margin-top:20px;font-size:14px">Free models only　 ·　 $0 spent today</div></div><footer><span>Ввод в центре. Прикрепление и поиск под «+». Выбор режима и модели под Auto.</span><span>06</span></footer></section>
+<section class="mock"><header><b>06　 /　 SWARM</b><span>МАКЕТ　 ·　 ПРИМЕР ДАННЫХ</span></header><h3>Новая задача</h3><div class="window casing"><div class="nav"><div class="logo"><img src="mark.svg">Waypost</div><div class="switch"><span>Chat</span><b>Swarm</b></div><div class="right row"><span><i class="dot"></i>3 ready</span><div class="btn knob"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></div></div></div><div class="bar" style="padding:6px 32px;color:var(--ash);font-size:15px"><span>Task history　⌄</span></div>
+<div class="center"><img class="face" src="face.png"><h3 style="margin-bottom:6px">What should the swarm do?</h3>
+<p style="margin:0 auto 28px">Agents plan the work, share progress and check the result.</p></div>
+<div class="input">Describe a task…<div class="bar"><span></span><div class="send">↑</div></div></div></div><footer><span>До старта нет кнопок управления и пустых вкладок. История видна при наличии задач.</span><span>07</span></footer></section>
+<section class="mock"><header><b>07　 /　 SWARM</b><span>МАКЕТ　 ·　 ПРИМЕР ДАННЫХ</span></header><h3>Работающий рой</h3><div class="window casing"><div class="nav"><div class="logo"><img src="mark.svg">Waypost</div><div class="switch"><span>Chat</span><b>Swarm</b></div><div class="right row"><span><i class="dot"></i>3 ready</span><div class="btn knob"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></div></div></div><div class="workspace"><div class="activity">
+<div class="bar" style="margin-bottom:16px"><span style="font-size:14px;color:var(--ash)">Task history　⌄</span><div class="row"><span style="font-size:14px"><i class="dot"></i>Running</span><div class="btn knob">•••</div></div></div>
+<h3>Review CSV import errors</h3>
+<div class="spec"><small>10:14</small><div><strong>Lead</strong>Check missing values and duplicate rows separately.</div></div>
+<div class="spec"><small>10:15</small><div><strong>Developer</strong>Added a fixture for empty fields in the last column.</div></div>
+<div class="spec"><small>10:16</small><div><strong>Reviewer</strong>Testing quoted commas and duplicate headers.</div></div>
+<div class="input">Send a follow-up…<div class="send">↑</div></div>
+</div><div class="aside"><div class="bar"><b>Agents</b><span>×</span></div>
+<div class="bar">Lead<small>Done</small></div><div class="bar">Developer<small>Working</small></div>
+<div class="bar">Reviewer<small>Checking</small></div>
+<div class="block"><div class="bar"><span>Shared board</span><span>3　›</span></div><div class="bar"><span>Task progress</span><span>1/3　›</span></div></div>
+<span style="color:var(--ash)">＋ Add agent</span></div></div></div><footer><span>«…» открывает действия задачи. Нажатие на Running открывает панель агентов.</span><span>08</span></footer></section>
+<section class="mock"><header><b>08　 /　 РОУТЕР</b><span>МАКЕТ　 ·　 ПРИМЕР ДАННЫХ</span></header><h3>Провайдеры и ключи</h3><div class="window casing"><div class="nav"><div class="logo"><img src="mark.svg">Waypost</div><div class="switch"><span>Chat</span><span>Swarm</span></div><div class="right row"><span><i class="dot"></i>3 ready</span><div class="btn knob"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></div></div></div><div class="report">
+<div class="bar" style="margin:6px 0 24px"><h3 style="margin:0">Router</h3><div class="switch"><span>Overview</span><b>Providers</b><span>Setup</span></div></div>
+<div class="sheet"><div class="bar"><b>Groq</b><span>Connected　　 ⌄</span></div>
+<div class="bar"><b>Gemini</b><span>Connected　　 ⌄</span></div>
+<div class="bar"><b>OVHcloud</b><span>No key required　　 ⌄</span></div>
+<div class="bar"><b>Mistral</b><span>No key　　 ⌃</span></div>
+<div class="bar" style="gap:18px"><span style="border-radius:16px;flex:1;background:var(--recess);padding:11px 18px;box-shadow:var(--well)">Paste API key</span><div class="btn" style="background:var(--champagne);color:#131313;box-shadow:none">Save</div></div>
+<div class="bar"><b>OpenRouter</b><span>Paused　　 ⌄</span></div></div></div></div><footer><span>Единый раздел Router объединяет статистику, провайдеров и диагностику. Действия внутри строки.</span><span>09</span></footer></section>
+<section><header><div class="logo"><img src="mark.svg">Waypost</div><b>09　 /　 ПОВЕДЕНИЕ</b></header>
+<h2>Когда места мало</h2>
+<div class="cols"><div>
+<div class="window casing" style="height:449px;width:365px;margin:0 auto">
+<div class="nav" style="padding:0 16px"><img width="22" src="mark.svg"><div class="switch"><span>Chat</span><b>Swarm</b></div><div style="justify-self:end"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></div></div>
+<div style="padding:14px 20px"><div class="bar" style="font-size:14px"><span><i class="dot"></i>Running　⌄</span><div class="btn knob">•••</div></div>
+<h3 style="margin:12px 0">Review CSV import errors</h3>
+<div class="block"><strong>Reviewer</strong><p style="font-size:16px">Testing quoted commas and duplicate headers.</p></div>
+<div class="input bar" style="width:100%;margin-top:22px;font-size:15px"><span>Send a follow-up…</span><div class="send">↑</div></div>
+</div></div></div>
+<div><div class="block"><h3>От 960 px</h3><p>Журнал и агенты рядом. При закрытии панели рабочая область расширяется. Ширина текста до 760 px.</p></div>
+<div class="block"><h3>От 640 до 959 px</h3><p>Панель агентов открывается поверх журнала. Кнопка закрытия и Escape возвращают фокус в журнал.</p></div>
+<div class="block"><h3>До 640 px в браузере</h3><p>Оставляем знак и переключатель режимов. Длинные названия переносятся. Редкие команды доступны в меню задачи.</p></div></div></div>
+<footer><span>МАКЕТ　 /　 КОМПАКТНЫЙ РЕЖИМ</span><span>10</span></footer></section>
+<section style="background:#000">
+<header><div class="logo"><img src="mark.svg">Waypost</div><b>10　 /　 ДЕТАЛЬ</b></header>
+<img src="edge.png" style="position:absolute;width:690px;top:26px;right:0;z-index:-1;mask-image:linear-gradient(0deg,transparent 0%,black 15%)" alt="Верхний угол знака в увеличении">
+<h2>Край стекла</h2>
+<div style="width:460px;margin-top:32px">
+<div class="block"><h3>01　Стекло</h3><p>Блик плавно следует изгибу и затухает на плоской части.</p></div>
+<div class="block"><h3>02　Шов</h3><p>Тонкая тёмная линия отделяет стекло от керамического корпуса.</p></div>
+<div class="block"><h3>03　Керамика</h3><p>Тёплый блик идёт по выпуклой кромке. Кант обрамляет только окно.</p></div>
+</div>
+<footer><span>ПРОФИЛЬ　 /　 СТЕКЛО · ШОВ · ШАМПАНЬ</span><span>11</span></footer>
+</section></main><script>function fit(){document.querySelector('main').style.zoom=Math.min(1,document.documentElement.clientWidth/1280)}addEventListener('resize',fit);fit()</script></html>
