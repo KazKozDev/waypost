@@ -312,6 +312,25 @@ class Router:
             return False
         return True
 
+    def moa_candidates(self, req: ChatRequest, profile: RequestProfile,
+                       floor: float, prefix: str | None) -> list[Candidate]:
+        """Use the ordinary task ranking, spreading parallel drafts over hosts and families."""
+        plan = self.plan(req, profile, limit=len(self.registry.all()),
+                         quality_floor=floor, prefix=prefix)
+        return _diversify([c for c in plan if not c.offering.dead_streak or c.offering.is_local],
+                          per_provider=1, per_family=1)
+
+    def moa_editors(self, req: ChatRequest, profile: RequestProfile,
+                    floor: float, prefix: str | None) -> list[Candidate]:
+        """Only Tier L may synthesize the final answer, including replacements."""
+        self._refresh_neighbors(profile)
+        # tier_hint affects scoring only. Apply the hard floor before ranking
+        # so neither a preferred model nor a local fallback can bypass it.
+        plan = self._auto_plan(req.model_copy(update={"tier_hint": Tier.L.value}),
+                               profile, len(self.registry.all()), min_tier=Tier.L,
+                               quality_floor=floor, prefix=prefix)
+        return [c for c in plan if c.offering.is_local or not c.offering.dead_streak]
+
     def capacity(self, tokens: int = 6000, tools: bool = True) -> list[Offering]:
         """The offerings that could take a request of this size right now,
         by the checks a real plan makes: policy, breaker, quota, caps."""

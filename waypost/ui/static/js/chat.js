@@ -3,7 +3,8 @@ import { $, escapeHtml, growing, icon } from './core.js';
 import { renderMarkdown } from './markdown.js';
 import { onStatus, policyText, refreshStatus, spentText } from './status.js';
 import { payloadContent, sentFilesHtml, takeFiles, wireFiles } from './chat-files.js';
-import { prepareMoA } from './moa.js';
+import { journalFor, renderJournal, updateJournal, endJournal } from './moa-journal.js';
+import { prepareMoA, failureReason, retryFields } from './moa.js';
 import { moaPlan, requestFields, searchActive } from './chat-options.js';
 import { routeClicks, routeHtml, searchLiveHtml } from './chat-route.js';
 
@@ -31,7 +32,7 @@ const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
 // ---- the conversation survives a visit to another tab ----
 // sessionStorage lets go of it when the window closes: a transcript should
 // survive a tab switch, not outlive the session on disk.
-const SESSION_KEY = 'waypost.chat.v1';
+const SESSION_KEY = moaPlan() ? 'waypost.moa.v1' : 'waypost.chat.v1';
 const withoutImages = m => !Array.isArray(m?.content) ? m
   : {role: m.role, content: m.content.filter(p => p?.type === 'text').map(p => p.text).join(' ')};
 function saveSession() {
@@ -56,8 +57,10 @@ function restoreSession() {
   for (const item of transcript) {
     if (item.role === 'user') { addUser(item.text || '', item.attachments); continue; }
     const message = addAssistant();
-    message.content.innerHTML = item.text ? answerHtml('', item.text, false) : EMPTY;
+    message.content.innerHTML = item.error ? failureHtml(item.error) : item.text ? answerHtml('', item.text, false) : EMPTY;
+    if (item.moa?.stages) renderJournal(message.journal, item.moa.stages);
     message.meta.innerHTML = answerMeta(item);
+    if (item === transcript.at(-1) && !item.text && item.moa) offerRetry(message, item.moa);
   }
   toBottom();
 }
@@ -72,17 +75,16 @@ function addUser(text, files) {
 function answerMeta({router, usage, moa}) {
   const route = routeHtml(router, usage);
   if (!moa) return route;
-  const warning = moa.failed.length ? ' · ' + moa.failed.length + ' failed drafts' : '';
-  return '<details class="caption"><summary>MoA · ' + moa.authors.length + ' × ' + moa.layers +
-    ' + 1' + warning + (route ? ' · Final call stats below' : '') + '</summary>' +
-    [...moa.authors, ...moa.failed].map(escapeHtml).join('<br>') + '</details>' + route;
+  return route ? '<div class="caption">Final answer · usage</div>' + route : '';
 }
 function addAssistant() {
   const row = document.createElement('div');
   row.className = 'message assistant';
   row.innerHTML = '<div class="answer md">' + CURSOR + '</div><div class="answer-meta"></div>';
   list.append(row);
-  return {content: row.firstChild, meta: row.lastChild};
+  const content = row.firstChild, journal = document.createElement('div');
+  if (moaPlan()) row.prepend(journal);
+  return {content, journal, meta: row.lastChild};
 }
 function newChat() {
   abort?.abort();
@@ -143,45 +145,73 @@ function setGenerating(on) {
   sendButton.setAttribute('aria-label', on ? 'Stop' : 'Send');
 }
 
-async function draft(fields, signal) {
-  const response = await fetch('/v1/chat/completions', {
+async function routeLayer(fields, count, signal, update) {
+  const response = await fetch('/v1/moa/layer?count=' + count, {
     method: 'POST', signal, body: JSON.stringify(fields), headers: {'Content-Type': 'application/json'},
   });
-  const body = await response.json();
-  if (!response.ok || body.error) throw new Error(errorText(body.error || body.detail || response.statusText));
-  return splitThink(pickContent(body.choices?.[0]?.message || {})).answer;
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(errorText(body.detail || body.error || response.statusText));
+  }
+  for await (const event of serverEvents(response)) update(event);
+}
+
+async function draft(fields, signal) {
+  const response = await fetch('/v1/chat/completions', {
+    method: 'POST', signal, body: JSON.stringify(fields), headers: {'Content-Type': 'application/json', 'X-Waypost-Meta': '1'},
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(errorText(body.error || body.detail || response.statusText));
+  }
+  let text = '', model;
+  for await (const chunk of serverEvents(response)) {
+    if (chunk.error) throw new Error(errorText(chunk.error));
+    if (chunk.router?.provider && chunk.router.model) model = chunk.router.provider + '/' + chunk.router.model;
+    text += pickContent(chunk.choices?.[0]?.delta || {});
+  }
+  return {text: splitThink(text).answer, model};
 }
 
 async function streamInto(message, answer, signal) {
   const payload = {...requestFields(), messages: history.filter(m => m?.content), stream: true, stream_options: {include_usage: true}};
   const plan = moaPlan();
-  if (plan) {
+  const offset = answer.moa?.stages.at(-1).length || 0;
+  if (offset) {
+    Object.assign(payload, retryFields(payload.messages, answer.moa.stages));
+  } else if (plan) {
+    const stages = journalFor(plan);
+    answer.moa = {stages};
+    renderJournal(message.journal, stages);
+    message.content.textContent = '';
     try {
-      const result = await prepareMoA(plan, payload.messages, signal, draft, status => {
-        message.content.textContent = status;
-        if (follow()) toBottom();
-      });
+      const result = await prepareMoA(plan, payload.messages, signal, draft, event => {
+        const stick = follow();
+        updateJournal(message.journal, stages, event);
+        if (stick) toBottom();
+      }, routeLayer);
       Object.assign(payload, result.fields);
-      answer.moa = {authors: plan.authors, layers: plan.layers, failed: result.failed};
+      message.content.innerHTML = CURSOR;
     } catch (error) {
       if (signal.aborted) throw error;
-      message.content.innerHTML = failureHtml('MoA · ' + error.message);
+      message.content.innerHTML = failureHtml(error.message.startsWith('No drafts') ? error.message : failureReason(error));
       return false;
     }
   }
-  const response = await fetch(!plan && searchActive() ? '/v1/chat/search' : '/v1/chat/completions', {
+  const url = plan ? '/v1/moa/aggregate' : searchActive() ? '/v1/chat/search' : '/v1/chat/completions';
+  const response = await fetch(url, {
     method: 'POST', signal, body: JSON.stringify(payload),
     headers: {'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', 'X-Waypost-Meta': '1'},
   });
   const refuse = (error, router) => {
-    message.content.innerHTML = failureHtml(errorText(error));
+    message.content.innerHTML = failureHtml(plan ? 'Final answer · ' + failureReason(errorText(error)) : errorText(error));
     // A refusal carries its route too: show who was tried and why.
     if (router) message.meta.innerHTML = routeHtml(router, null, true);
     return false;
   };
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    return refuse(body.error || response.statusText, body.router);
+    return refuse(body.error || body.detail || response.statusText, body.router);
   }
   let frame = 0;
   const steps = [];
@@ -195,7 +225,24 @@ async function streamInto(message, answer, signal) {
   };
   try {
     for await (const chunk of serverEvents(response)) {
-      if (chunk.object === 'waypost.route') { answer.router = chunk.router; continue; }
+      if (plan && chunk.object === 'waypost.aggregator') {
+        const stages = answer.moa.stages, stick = follow();
+        updateJournal(message.journal, stages, {...chunk, layer: stages.length, attempt: offset + chunk.attempt});
+        if (chunk.failed) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+          answer.content = answer.reasoning = '';
+          answer.router = answer.usage = null;
+          message.content.innerHTML = CURSOR;
+        }
+        if (stick) toBottom();
+        continue;
+      }
+      if (chunk.object === 'waypost.route') {
+        answer.router = chunk.router;
+        if (chunk.usage) answer.usage = chunk.usage;
+        continue;
+      }
       if (chunk.object === 'waypost.search') {
         const step = chunk.step || {};
         if (step.state === 'running') steps.push(step); else steps[steps.length - 1] = step;
@@ -213,6 +260,10 @@ async function streamInto(message, answer, signal) {
       if ((reasoning || content) && !frame) frame = requestAnimationFrame(paint);
     }
   } finally { cancelAnimationFrame(frame); }
+  if (plan && (!answer.router || !answer.content.trim())) {
+    message.content.innerHTML = failureHtml('No Tier L aggregator could finish. Your drafts are still available.');
+    return false;
+  }
   return true;
 }
 
@@ -229,8 +280,28 @@ async function send() {
   transcript = [...transcript, {role: 'user', text, attachments: files}];
   saveSession();
 
-  const message = addAssistant(), controller = new AbortController();
-  const answer = {content: '', reasoning: '', router: null, usage: null};
+  list.querySelector('.retry-editor')?.remove();
+  await generate(addAssistant());
+}
+
+function offerRetry(message, moa) {
+  if (!moa.stages?.at(-2)?.some(row => row.text)) return;
+  const button = document.createElement('button');
+  button.className = 'pill retry-editor';
+  button.textContent = 'Retry aggregator only';
+  button.onclick = () => {
+    if (abort || transcript.at(-1)?.moa !== moa) return;
+    transcript.pop();
+    message.meta.replaceChildren();
+    message.content.innerHTML = CURSOR;
+    generate(message, moa);
+  };
+  message.meta.append(button);
+}
+
+async function generate(message, moa) {
+  const controller = new AbortController();
+  const answer = {moa, content: '', reasoning: '', router: null, usage: null};
   toBottom();
   abort = controller;
   setGenerating(true);
@@ -238,6 +309,7 @@ async function send() {
     if (!await streamInto(message, answer, controller.signal)) return;
     const stick = follow();
     message.content.innerHTML = answer.content || answer.reasoning ? answerHtml(answer.reasoning, answer.content, false) : EMPTY;
+    endJournal(message.journal, answer.moa?.stages, answer.content.trim() ? 'Ready' : 'Failed', answer.router);
     message.meta.innerHTML = answerMeta(answer);
     if (stick) toBottom();
     const final = splitThink(answer.content).answer;
@@ -250,7 +322,16 @@ async function send() {
       ? answerHtml(answer.reasoning, answer.content, false) + '<p class="faint caption">Stopped</p>'
       : failureHtml('Connection error: ' + err.message);
   } finally {
-    if (abort === controller) { abort = null; setGenerating(false); }
+    endJournal(message.journal, answer.moa?.stages, controller.signal.aborted ? 'Stopped' : 'Failed');
+    if (abort === controller) {
+      if (answer.moa && transcript.at(-1)?.role === 'user') {
+        transcript.push({role: 'assistant', error: message.content.textContent, moa: answer.moa});
+        saveSession();
+        offerRetry(message, answer.moa);
+      }
+      abort = null;
+      setGenerating(false);
+    }
   }
 }
 

@@ -1,0 +1,121 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waypost — Design preview</title><link rel="icon" href="mark.svg"><link rel="stylesheet" href="tokens.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 var(--sans);color:var(--ink);background:var(--glass);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit;border:0;background:none}button{cursor:pointer}button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--champagne);outline-offset:3px}
+button{transition:background var(--motion),transform var(--motion)}button:active{transform:scale(.97)}
+nav,.bar,.brand,.switch,.side button,.line{display:flex;align-items:center;justify-content:space-between;gap:12px}
+nav{display:grid;grid-template-columns:1fr auto 1fr;height:76px;padding:0 28px}
+.brand{font-size:16px;letter-spacing:-.02em;font-weight:400;justify-self:start;gap:9px;padding:0}
+.brand img{width:24px}.switch{padding:4px;gap:0;box-shadow:var(--well);border-radius:24px;background:var(--recess)}
+.switch button,.pill,.knob{height:var(--control);font-size:13px;font-weight:400;border-radius:var(--round);color:var(--ash);padding:0 22px}
+.switch button:hover{color:var(--ink)}.switch button.on,.knob,.pill{background:#303033;box-shadow:var(--rim);color:var(--ink)}
+.knob{display:grid;width:36px;padding:0;place-items:center;flex:none;font-weight:400;letter-spacing:1px}
+.ops{justify-self:end}.quiet{display:flex;align-items:center;gap:8px;color:var(--ash);padding:8px;font-size:13px;border-radius:12px}
+.quiet:hover,.plain:hover,.side button:hover,.popover button:hover{background:var(--recess)}
+.dot{height:8px;width:8px;border-radius:50%;background:var(--ready);display:inline-block}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(20px,2.1vw,23px);line-height:1.16;font-weight:400;letter-spacing:-.02em}
+h2{font-size:18px;letter-spacing:-.02em;font-weight:400}h3{font-size:16px;font-weight:400;letter-spacing:-.02em}
+small,.hint{color:var(--ash);font-size:13px}.hint{margin-top:16px;text-align:center}.hint:empty{display:none}
+main{height:calc(100dvh - 106px);overflow:auto;position:relative}.start{display:grid;justify-items:center;align-content:center;min-height:100%;padding:20px 22px 10vh;text-align:center}
+.start img{width:110px;margin-bottom:12px;filter:drop-shadow(0 6px 6px #22232608);}
+.start p{margin:10px auto 0;color:var(--ash)}
+.ask{width:min(100%,700px);text-align:left;margin:32px auto 0;padding:16px;background:#1e1e20;box-shadow:var(--lift);border-radius:26px}
+.ask textarea{width:100%;resize:none;padding:4px 6px;font-size:15px;outline:none}
+.ask:focus-within{box-shadow:var(--lift),0 0 0 1px #6f6860}.ask .bar .bar{gap:4px}
+.send{width:38px;height:38px;border-radius:50%;background:var(--champagne);color:#111;font-size:18px;flex:none}
+.plain{font-size:13px;border-radius:12px;padding:8px 12px}.plus{font-size:20px;line-height:1;padding:6px 9px}
+.history{position:absolute;left:26px;top:8px;z-index:1}
+footer{height:30px;text-align:center;font:11px/30px var(--mono);letter-spacing:.06em;color:var(--ash)}
+.work{display:grid;grid-template-columns:minmax(0,1fr) 286px;height:100%;border-top:1px solid var(--seam)}
+.work.closed{grid-template-columns:1fr}.closed .side{display:none}
+.journal{display:flex;flex-direction:column;min-height:0;padding:16px 32px;width:100%;max-width:890px;margin:auto;height:100%}
+.journal h2{margin:18px 0}.events{overflow:auto;flex:1}
+.event{padding:18px 0;border-top:1px solid var(--seam);display:grid;grid-template-columns:72px 1fr;gap:12px;font-size:15px}
+time{font:13px/24px var(--mono);color:var(--ash)}.event strong{font-weight:400}
+.side{background:#121213;padding:22px;overflow:auto}.side .bar{margin-bottom:20px}
+.side button,.popover button{width:100%;padding:12px 9px;text-align:left;border-radius:12px}
+.side .bar button{width:auto}.side button.active{background:#303033;box-shadow:var(--rim)}hr{border:none;border-top:1px solid var(--seam);margin:14px 0}
+.journal .ask{margin-top:12px;max-width:none;display:flex;align-items:center;gap:10px;padding:11px 14px}
+.popover{position:fixed;z-index:10;background:#303033;border-radius:18px;padding:6px;width:min(254px,90vw);box-shadow:var(--lift),0 12px 60px #22232618}
+.popover button{display:block;font-size:13px}.popover button.danger{color:var(--error)}
+.report{width:min(92%,900px);margin:40px auto}.report>.bar{margin-bottom:32px;flex-wrap:wrap}
+.sheet{background:#161617;border-radius:22px;box-shadow:var(--shadow-sm, var(--rim));padding:4px 22px;margin-bottom:20px}
+.line,summary{padding:18px 0;list-style:none}summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:16px}
+summary::-webkit-details-marker{display:none}summary:after{content:"⌄";color:var(--ash)}summary small{margin-left:auto}details[open] summary:after{transform:rotate(180deg)}
+.line+.line,details+details{border-top:1px solid var(--recess)}
+.editor{display:flex;gap:12px;padding:0 0 18px;flex-wrap:wrap}.editor input{min-width:0;flex:1;padding:8px 14px;border-radius:16px;box-shadow:var(--well);background:var(--recess)}
+#note{position:fixed;bottom:40px;left:50%;transform:translateX(-50%);padding:12px 20px;box-shadow:var(--lift);background:var(--champagne);color:#111;border-radius:18px;width:max-content;max-width:90%;font-size:13px}
+@media(max-width:959px){.work{grid-template-columns:1fr}.side{position:absolute;right:0;top:0;bottom:0;width:min(92%,300px);box-shadow:var(--lift);z-index:2}}
+@media(max-width:640px){nav{padding:0 14px;gap:6px}.brand span,.ops .quiet{display:none}.switch button{padding:0 15px}.journal{padding:8px 16px}.event{grid-template-columns:1fr;gap:3px}.history{left:10px}.start{padding:54px 14px 6vh}.start img{width:100px}.sheet{padding:4px 16px}.report{margin:16px auto}.journal>.bar{gap:2px}.journal .plain{padding:6px}.report .switch button{padding:0 12px}.line{flex-wrap:wrap}}
+@media(pointer:coarse){button,summary,.knob,.send,.switch button{min-height:44px}.knob,.send{width:44px}}
+h1{font-weight:350}.start p{font-weight:350;font-size:14px}.brand{font-weight:450}.event strong{font-weight:450}.side button,.line,summary{font-size:14px}.quiet,.plain{color:var(--ink)}.send{font-weight:400}.ask textarea::placeholder,.editor input::placeholder{color:var(--ash)}.popover{background:#222224}.popover button:hover,.side button:hover{background:#343437}.sheet{background:#161617}.side button.active{background:#2c2c2f}.work .side{background:#101011}nav{background:#111112;height:64px}main{height:calc(100dvh - 94px)}.switch{background:#202022}.knob{background:#242426}.start img{filter:none}
+body{background:#111112;padding:12px 12px 0}
+.casing{--corner:42px}
+nav{background:transparent;padding:0 28px;height:74px}
+main{height:calc(100dvh - 124px);scrollbar-width:thin}
+.work .side{padding-bottom:34px}
+@media(max-width:640px){body{padding:5px 5px 0}.casing{--corner:31px;--bevel:3px}nav{padding:0 15px;height:68px}main{height:calc(100dvh - 109px)}.journal{padding-bottom:16px}.ops{gap:0}}
+</style>
+<div class="casing"><nav>
+<button class="brand" data-go="chat"><img src="mark.svg" alt="Waypost"><span>Waypost</span></button>
+<div class="switch"><button data-go="chat">Chat</button><button data-go="swarm">Swarm</button></div>
+<div class="bar ops"><button class="quiet" data-go="overview"><i class="dot"></i>3 ready</button><button class="knob" aria-label="Router settings" title="Router settings" data-go="providers">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></button></div>
+</nav>
+<main></main></div><footer>WAYPOST　/　DESIGN PREVIEW　·　SAMPLE DATA</footer>
+<div class="popover" hidden></div><div role="status" id="note" hidden></div>
+<script>
+const main=document.querySelector('main'),pop=document.querySelector('.popover'),note=document.querySelector('#note')
+let page='chat',mode='Auto',focusBack,timer
+const btn=(label,action,style='plain')=>'<button class="'+style+'" data-go="'+action+'">'+label+'</button>'
+function toast(s){note.textContent=s;note.hidden=false;clearTimeout(timer);timer=setTimeout(()=>note.hidden=true,3200)}
+function ask(swarm,active=false){
+ return '<div class="ask"><textarea aria-label="Preview input" rows="'+(active?1:2)+'" placeholder="'+(active?'Send a follow-up…':swarm?'Describe a task…':'Message Waypost…')+'"></textarea><div class="bar"><div class="bar">'+(swarm?'':btn('＋','add','plain plus')+btn(mode+'　⌄','mode'))+'</div><button class="send" aria-label="Preview send" data-go="'+(swarm&&!active?'run':'preview')+'">↑</button></div></div>'
+}
+function start(swarm){
+ return (swarm?btn('Task history　⌄','history','quiet history'):'')+'<div class="start"><img src="face.png" alt=""><h1>'+(swarm?'What should the swarm do?</h1><p>Agents plan the work, share progress and check the result.</p>':'What can I help with?</h1>')+ask(swarm)+(swarm?'':'<div class="hint">Free models only　 ·　 $0 spent today</div>')+'</div>'
+}
+const entries=[['10:14','Lead','Check missing values and duplicate rows separately.'],['10:15','Developer','Added a fixture for empty fields in the last column.'],['10:16','Reviewer','Testing quoted commas and duplicate headers.']]
+function events(filter){
+ const rows=filter==='Board'?[['01','Decision','Reject rows without an ID.'],['02','Finding','The last column can be empty.'],['03','Question','Should duplicate headers stop the import?']]:filter==='Progress'?[['1 / 3','Plan','Done'],['2 / 3','Fixtures','Working'],['3 / 3','Review','Checking']]:entries.filter(x=>filter==='Journal'||x[1]===filter)
+ document.querySelector('.events').innerHTML=rows.map(([t,n,d])=>'<div class="event"><time>'+t+'</time><div><strong>'+n+'</strong><div>'+d+'</div></div></div>').join('')
+ document.querySelectorAll('.side button').forEach(el=>el.classList.toggle('active',el.dataset.go==='view'+filter))
+ document.querySelector('.journal h2').textContent=filter==='Journal'?'Review CSV import errors':filter+' · CSV import'
+}
+function run(){
+ return '<div class="work '+(innerWidth<960?'closed':'')+'"><div class="journal"><div class="bar">'+btn('Task history　⌄','history','quiet')+'<div class="bar">'+btn('<i class="dot"></i>Running　⌄','panel','quiet')+btn('•••','actions','knob')+'</div></div><h2></h2><div class="events"></div>'+ask(true,true)+'</div><aside class="side"><div class="bar"><h3>Agents</h3>'+btn('×','panel')+'</div>'+btn('Journal','viewJournal')+['Lead','Developer','Reviewer'].map((a,i)=>btn(a+'<small>'+['Done','Working','Checking'][i]+'</small>','view'+a)).join('')+'<hr>'+btn('Shared board <small>3　›</small>','viewBoard')+btn('Task progress <small>1/3　›</small>','viewProgress')+'<hr>'+btn('＋ Add agent','preview')+'</aside></div>'
+}
+function report(){
+ const row=(name,value)=>'<div class="line"><span>'+name+'</span><small>'+value+'</small></div>'
+ return '<div class="report"><div class="bar"><h1>Router</h1><div class="switch">'+['Overview','Providers','Setup'].map(n=>btn(n,n.toLowerCase(),page===n.toLowerCase()?'on':'')).join('')+'</div></div><div class="sheet">'+(page==='providers'?['Groq','Gemini','OVHcloud','Mistral','OpenRouter'].map((n,i)=>'<details><summary>'+n+'<small>'+['Connected','Connected','No key required','No key','Paused'][i]+'</small></summary><div class="editor">'+(i===2?'': '<input disabled placeholder="Preview only · API key">'+btn('Save','preview','pill'))+btn(i===4?'Resume':'Pause','preview','pill')+'</div></details>').join(''):page==='overview'?row('Providers ready','3 / 5')+row('Requests today','128')+row('Spent today','$0.00')+row('Typical answer time','840 ms')+row('Retried requests','4'):row('Router','Online')+row('Default policy','Free models only')+row('Local engine','Offline')+row('OpenAI API base','127.0.0.1:8080/v1'))+'</div></div>'
+}
+function draw(){
+ page=location.hash.slice(1)||'chat'
+ document.querySelectorAll('nav .switch button').forEach(x=>x.classList.toggle('on',x.dataset.go===(page==='run'?'swarm':page)))
+ main.innerHTML=page==='chat'||page==='swarm'?start(page==='swarm'):page==='run'?run():report()
+ if(page==='run')events('Journal')
+ main.scrollTop=0
+}
+function menu(el,items){
+ focusBack=el;pop.innerHTML=items.map(([name,action])=>btn(name,action,name==='Delete task…'?'danger':'')).join('')
+ pop.hidden=false;const r=el.getBoundingClientRect()
+ pop.style.left=Math.max(10,Math.min(innerWidth-pop.offsetWidth-10,r.left))+'px'
+ pop.style.top=(r.bottom+pop.offsetHeight+12>innerHeight?r.top-pop.offsetHeight-6:r.bottom+7)+'px'
+ pop.firstChild.focus()
+}
+const menus={history:[['New task','swarm'],['Review CSV import errors','run']],actions:[['New task','swarm'],['Interrupt','preview'],['Delete task…','preview']],mode:['Auto','Fast','Smart','Local only','Select model…'].map(m=>[m,m==='Select model…'?'preview':'mode'+m]),add:[['Attach files','preview'],['Web search','preview']]}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('button'),a=el?.dataset.go
+ pop.hidden=true
+ if(!a)return
+ if(menus[a])return menu(el,menus[a])
+ if(a==='preview')return toast('Design preview only. Nothing was sent or changed.')
+ if(a.startsWith('mode')){mode=a.slice(4);document.querySelector('[data-go="mode"]').textContent=mode+'　⌄';return}
+ if(a==='panel')return document.querySelector('.work').classList.toggle('closed')
+ if(a.startsWith('view')){events(a.slice(4));if(innerWidth<960)document.querySelector('.work').classList.add('closed');return}
+ if(location.hash==='#'+a)draw();else location.hash=a
+})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!pop.hidden){pop.hidden=true;focusBack?.focus()}else document.querySelector('.work')?.classList.add('closed')}})
+window.onhashchange=draw;draw()
+</script></html>

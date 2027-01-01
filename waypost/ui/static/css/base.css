@@ -52,7 +52,7 @@ code, pre, time, .mono { font-family: var(--mono); }
 .macos-app .topbar { padding-left: 92px; }
 .macos-app.fullscreen .topbar { padding-left: 24px; }
 .brand { display: flex; align-items: center; gap: 9px; justify-self: start; text-decoration: none; letter-spacing: -.02em; font-weight: 450; border-radius: 10px; }
-.brand img { width: 24px; height: 24px; display: block; }
+.brand img { display: none; }
 .topbar-end { justify-self: end; display: flex; align-items: center; gap: 8px; }
 .stage { flex: 1; min-height: 0; position: relative; }
 
@@ -149,7 +149,7 @@ dialog form { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24
 @media (max-width: 700px) {
   body { padding: 4px; }
   .topbar { padding: 0 14px 0 16px; gap: 8px; }
-  .brand span { display: none; }
+  .brand span { font-size: 13px; }
   .switch a { padding: 0 16px; }
 }
 @media (max-width: 480px) { .topbar .quiet span.word { display: none; } .topbar-end { gap: 2px; } }
@@ -176,3 +176,7 @@ dialog form { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24
 .attachment button .icon { width: 12px; height: 12px; }
 .sent-image { display: block; max-width: min(260px, 100%); max-height: 200px; margin: 0 0 8px; border-radius: 12px; }
 .drop { position: absolute; inset: 8px; z-index: 20; display: grid; place-items: center; pointer-events: none; border-radius: 20px; background: #000c; box-shadow: inset 0 0 0 1px var(--champagne); }
+@media (max-width: 480px) {
+  .topbar .switch a { padding: 0 7px; }
+  .topbar #status-count { display: none; }
+}

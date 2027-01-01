@@ -22,8 +22,15 @@ def test_ui_v5_three_tabs_rendering(monkeypatch):
             assert r_chat.status_code == 200
             assert "text/html" in r_chat.headers["content-type"]
             assert "Waypost — Chat" in r_chat.text
-            for url in ("/chat", "/swarm", "/dashboard"):
+            for url in ("/chat", "/swarm", "/moa", "/dashboard"):
                 assert f'href="{url}"' in r_chat.text
+
+            r_moa = client.get("/moa")
+            assert r_moa.status_code == 200
+            assert 'href="/moa" aria-current="page">MoA</a>' in r_moa.text
+            assert "Mixture of Agents" in r_moa.text
+            assert 'id="moa-settings"' in r_moa.text
+            assert 'id="moa-settings"' not in r_chat.text
 
             # 2. Dashboard Tab
             r_dash = client.get("/dashboard")
@@ -60,6 +67,7 @@ def test_shared_navigation_and_provider_status():
 
     pages = {
         "chat": ui.render_chat_html(),
+        "moa": ui.render_chat_html(moa=True),
         "swarm": ui.render_swarm_html(),
         "dashboard": ui.render_dashboard_html({}),
         "providers": ui.render_providers_html({}),
@@ -67,7 +75,7 @@ def test_shared_navigation_and_provider_status():
     }
     for active, page in pages.items():
         header = page.split("<header", 1)[1].split("</header>", 1)[0]
-        for url in ("/chat", "/swarm", "/dashboard"):
+        for url in ("/chat", "/swarm", "/moa", "/dashboard"):
             assert f'href="{url}"' in header
         # The status is a live count that opens the list of providers.
         assert 'id="status-count"' in header and 'data-menu="pool"' in header

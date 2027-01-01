@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
@@ -66,6 +66,7 @@ from .idempotency import IdempotencyStore
 from .ledger import Ledger
 from .lock import InstanceLock, InstanceLockError
 from .metrics import Metrics, gauges_from
+from .moa import aggregate, distinct, run_layer
 from .policy import Policy
 from .ensemble import fanout_ensemble, self_consistency_sample
 from .predictor import ModelQualityPredictor
@@ -2311,6 +2312,65 @@ async def stats(request: Request):
 async def chat_page(request: Request):
     """The Chat page."""
     return HTMLResponse(render_chat_html())
+
+
+@app.get("/moa")
+async def moa_page():
+    return HTMLResponse(render_chat_html(moa=True))
+
+
+def _moa_plan(req: ChatRequest, count: int):
+    req.model = "auto"
+    req.stream = True
+    req.no_cache = True
+    profile = classify(req, enable_l1=settings.enable_l1_classifier, head_path=str(settings.head_path))
+    decision = app.state.policy.apply(req, profile)
+    if decision.blocked:
+        raise HTTPException(400, decision.block_reason)
+    prefix = prefix_hash(req)
+
+    def replan(*, editor=count == 1):
+        router = app.state.router
+        rank = router.moa_editors if editor else router.moa_candidates
+        return rank(req, profile, decision.quality_floor, prefix)
+
+    initial = distinct(replan(), count)
+    if count == 1 and not initial:
+        raise HTTPException(503, "No Tier L aggregator available.")
+    if count > 1 and len(initial) < 2:
+        raise HTTPException(503, "MoA needs at least two eligible models for this request.")
+    return profile, initial, replan
+
+
+@app.post("/v1/moa/plan")
+def moa_plan(req: ChatRequest, count: int = Query(3, ge=2)):
+    """Preview only. The live layer checks availability again before dispatch."""
+    profile, initial, replan = _moa_plan(req, count)
+    editors = replan(editor=True)
+    return {"authors": [c.offering.key for c in initial], "task": profile.task_class,
+            "editor": editors[0].offering.key if editors else None}
+
+
+@app.post("/v1/moa/layer")
+async def moa_layer(req: ChatRequest, count: int = Query(3, ge=2)):
+    profile, initial, replan = _moa_plan(req, count)
+    events = run_layer(req, profile, app.state.executor, initial, replan)
+    return StreamingResponse(events, media_type="text/event-stream")
+
+
+@app.post("/v1/moa/aggregate")
+async def moa_aggregate(req: ChatRequest):
+    # A chosen editor gets the first attempt, subject to the same policy as Auto.
+    if req.model != "auto":
+        req.prefer_model = req.model
+    budget = min(req.max_tokens or req.max_completion_tokens or 16384, 16384)
+    if budget <= 0:
+        raise HTTPException(422, "Expected a positive token budget.")
+    # Check the actual feasible output separately for each candidate.
+    req.max_tokens = req.max_completion_tokens = None
+    profile, initial, replan = _moa_plan(req, 1)
+    events = aggregate(req, profile, app.state.executor, initial[0], replan, budget)
+    return StreamingResponse(events, media_type="text/event-stream")
 
 
 @app.get("/swarm")

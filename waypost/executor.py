@@ -105,6 +105,7 @@ class _StreamUsageTracker:
         self.finish_reason: str | None = None
         self.tool_deltas = 0
         self.saw_chat_shape = False
+        self.interrupted = False
 
     @property
     def text(self) -> str:
@@ -132,6 +133,8 @@ class _StreamUsageTracker:
             body = json.loads(raw)
         except (TypeError, ValueError):
             return
+        if isinstance(body, dict) and body.get("error"):
+            self.interrupted = True
         if isinstance(body, dict) and isinstance(body.get("usage"), dict):
             self.body = body
         choices = body.get("choices") if isinstance(body, dict) else None
@@ -878,6 +881,13 @@ class Executor:
         self.ledger.penalize(o, exc.retry_after_s, key_index)
         if self.registry is None:
             return
+        if exc.scope == "account":
+            for other in self.registry.find_by_provider(o.provider):
+                if other.key == o.key:
+                    continue
+                for index in range(other.key_count):
+                    if other.api_key_at(index) == o.api_key_at(key_index):
+                        self.ledger.penalize(other, exc.retry_after_s, index)
         if exc.scope == "free_tier":
             for other in self.registry.find_by_provider(o.provider):
                 if other.key != o.key and other.model_id.endswith(":free"):
@@ -1196,12 +1206,23 @@ class Executor:
         )
 
     # ------------------------------------------------------------- stream
+    async def draft(self, req: ChatRequest, profile: RequestProfile,
+                    candidate: Candidate, meta: RouterMeta) -> str:
+        """A draft stays private until complete, so a broken stream can be replaced."""
+        tracker = _StreamUsageTracker()
+        async for _ in self.stream(req, profile, [candidate], meta, capture=tracker):
+            pass
+        if tracker.interrupted or tracker.truncated_text or not meta.ladder or not meta.ladder[-1]["ok"]:
+            return ""
+        return tracker.text
+
     async def stream(
         self,
         req: ChatRequest,
         profile: RequestProfile,
         plan: list[Candidate],
         meta: RouterMeta,
+        *, capture: _StreamUsageTracker | None = None,
     ) -> AsyncIterator[bytes]:
         """Fallback is possible only before the first byte sent to the
         client. After it, the stream belongs to the chosen provider.
@@ -1229,7 +1250,7 @@ class Executor:
             t0 = time.perf_counter()
             ttft_ms = 0
             try:
-                usage_tracker = _StreamUsageTracker()
+                usage_tracker = capture or _StreamUsageTracker()
                 stream = self.adapter.stream(
                     o,
                     req,

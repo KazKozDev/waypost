@@ -39,7 +39,7 @@ _SPRITE = ('<svg class="sr" aria-hidden="true">'
 _NATIVE_FLAG = ("<script>if(navigator.userAgent.includes('WaypostApp'))"
                 "document.documentElement.classList.add('macos-app')</script>")
 
-_MODES = (("chat", "Chat", "/chat"), ("swarm", "Swarm", "/swarm"))
+_MODES = (("chat", "Chat", "/chat"), ("swarm", "Swarm", "/swarm"), ("moa", "MoA", "/moa"))
 _ROUTER_TABS = (("dashboard", "Overview", "/dashboard"),
                 ("providers", "Providers", "/providers"),
                 ("setup", "Setup", "/setup"))
@@ -75,7 +75,7 @@ def router_tabs(active: str) -> str:
 
 
 def top_bar(active: str) -> str:
-    in_router = ' aria-current="page"' if active not in {"chat", "swarm"} else ""
+    in_router = ' aria-current="page"' if active not in {key for key, _, _ in _MODES} else ""
     return f"""<header class="topbar">
   <a class="brand" href="/chat" aria-label="Waypost"><img src="/static/img/mark.svg" alt="" draggable="false"><span>Waypost</span></a>
   {_tabs(_MODES, active, "Main")}
