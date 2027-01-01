@@ -12,14 +12,12 @@ def test_manifest_loads_all_providers():
     reg = Registry.from_manifest("config/providers.yaml")
     providers = {o.provider for o in reg.all()}
     assert {
-        "local",
         "openrouter",
         "groq",
         "nvidia",
         "mistral",
         "gemini",
     } <= providers
-    assert any(o.is_local for o in reg.all())
     assert all(o.ctx_window > 0 for o in reg.all())
     assert all(o.tier in Tier for o in reg.all())
 

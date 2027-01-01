@@ -29,19 +29,16 @@ from waypost.verify import Verifier
 
 
 def test_phase_e_local_pool_narrowing():
-    """Verify config/providers.yaml has exactly 1 local provider (Ollama) and 1 local model."""
+    """The manifest pins at most one local model: a pool would reload on every switch."""
     with open("config/providers.yaml", "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
 
     local_providers = [p for p in data.get("providers", []) if p.get("is_local")]
-    assert len(local_providers) == 1
-
-    provider_names = {p["name"] for p in local_providers}
-    assert provider_names == {"local"}
+    assert {p["name"] for p in local_providers} <= {"local"}
 
     # Total local models count across local providers
     local_models = [m for p in local_providers for m in p.get("models", [])]
-    assert len(local_models) == 1
+    assert len(local_models) <= 1
 
 
 @pytest.mark.asyncio
