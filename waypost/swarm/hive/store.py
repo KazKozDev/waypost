@@ -105,6 +105,7 @@ class HiveStore:
         text: str,
         kind: str = "post",
         auto: bool = False,
+        tools: list[str] | None = None,
     ) -> dict[str, Any]:
         """Append an entry (M1, M2, ...) to board.jsonl and re-render board.md."""
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -119,6 +120,7 @@ class HiveStore:
             "hop": state.get("hops_since_coord", 0),
             "auto": auto,
             "text": text.strip(),
+            **({"tools": tools} if tools else {}),
         }
         with self.board_jsonl.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")

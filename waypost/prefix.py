@@ -19,6 +19,7 @@ import hashlib
 import json
 from typing import Any
 
+from .guard import UNTRUSTED_NAME_RE
 from .registry import Offering
 from .schemas import ChatRequest
 
@@ -80,6 +81,14 @@ def apply_cache_points(payload: dict[str, Any], o: Offering) -> dict[str, Any]:
     return payload
 
 
+def _without_marker(message: dict[str, Any]) -> dict[str, Any]:
+    """A name such as "web_results" tells the guard the text is retrieved. Its
+    work is done here, and Mistral answers 422 to a user message with a name."""
+    if message.get("role") != "user" or not UNTRUSTED_NAME_RE.match(str(message.get("name") or "")):
+        return message
+    return {k: v for k, v in message.items() if k != "name"}
+
+
 def build_payload(
     req: ChatRequest, o: Offering, *, stream: bool = False
 ) -> dict[str, Any]:
@@ -87,7 +96,7 @@ def build_payload(
     stabilized, cache points placed."""
     payload = req.provider_payload(o.wire_model_id)
     if payload.get("messages"):
-        payload["messages"] = order_messages(payload["messages"])
+        payload["messages"] = order_messages([_without_marker(m) for m in payload["messages"]])
     payload = apply_cache_points(payload, o)
     payload["stream"] = stream
 

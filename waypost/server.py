@@ -92,6 +92,7 @@ from .ui import (
     render_providers_html, render_setup_html, render_swarm_html, stats_html,
 )
 from .swarm.service import SwarmService
+from .tool_history import flatten_tool_history
 from .verify import Verifier
 
 log = logging.getLogger("waypost.server")
@@ -2338,7 +2339,7 @@ async def swarm_runs():
     return {"runs": app.state.swarm_service.list_runs()}
 
 
-# The four below are plain functions on purpose: they start and stop
+# The functions below without async are plain on purpose: they start and stop
 # processes, run git and call this same server over HTTP. FastAPI runs them
 # in a thread; on the event loop the server would wait for itself.
 @app.post("/v1/swarm/runs")
@@ -2348,7 +2349,7 @@ def swarm_create(payload: dict = Body(...)):
             str(payload.get("task", "")), model=str(payload.get("model", "auto")),
             privacy=str(payload.get("privacy", "normal")),
             allow_python=bool(payload.get("allow_python", True)),
-            engine=str(payload.get("engine", "hive")))
+            engine=str(payload.get("engine", "hive")), files=payload.get("files"))
         return app.state.swarm_service.status(run_id)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2395,9 +2396,9 @@ def swarm_delete(run_id: str):
 
 
 @app.post("/v1/swarm/runs/{run_id}/messages")
-async def swarm_message(run_id: str, payload: dict = Body(...)):
+def swarm_message(run_id: str, payload: dict = Body(...)):
     try:
-        app.state.swarm_service.message(run_id, str(payload.get("text", "")))
+        app.state.swarm_service.message(run_id, str(payload.get("text", "")), files=payload.get("files"))
         return app.state.swarm_service.status(run_id)
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2937,26 +2938,7 @@ def _search_hint(n: int) -> str:
 
 
 def _flatten_search_history(messages: list[dict]) -> list[dict]:
-    """The last round has no tools: some providers refuse tool messages
-    without tool definitions, and tool_choice "none" makes others fail when
-    the model calls one anyway. The results become plain context — named
-    web_*, which the guard treats as untrusted like a tool message."""
-    out: list[dict] = []
-    for m in messages:
-        if m.get("role") == "assistant" and m.get("tool_calls"):
-            asked = ", ".join(
-                f"{c.get('function', {}).get('name')}({c.get('function', {}).get('arguments', '')})"
-                for c in m["tool_calls"]
-            )
-            out.append({"role": "assistant", "content": (m.get("content") or "") + f"\n[searched: {asked}]"})
-        elif m.get("role") == "tool":
-            out.append({"role": "user", "name": "web_results",
-                        "content": f"Search result ({m.get('name', 'search')}):\n{m.get('content', '')}"})
-        else:
-            out.append(m)
-    out.append({"role": "user", "name": "web_results",
-                "content": "The search limit is reached. Answer now from the results above."})
-    return out
+    return flatten_tool_history(messages, "The search limit is reached. Answer now from the results above.")
 
 
 def _merge_search_meta(rounds: list[dict], steps: list[dict], started: float) -> dict:

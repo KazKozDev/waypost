@@ -71,7 +71,10 @@ function needsText(n){
 // pages it found, a short preview; the raw answer stays one click away.
 const TOOL_NAMES={web_search:'searched the web',fetch_url:'opened a page',read_file:'read a file',write_file:'wrote a file',
   list_files:'looked at files',run_python:'ran code',run_artifact:'ran the result',read_observation:'re-read a result',
-  read_task_result:'read a task result',read_board_source:'read a board source',board_post:'posted to the board'};
+  read_task_result:'read a task result',read_board_source:'read a board source',look_at_image:'looked at a picture',board_post:'posted to the board'};
+// "searched the web ×2, opened a page": what stands behind an agent's message.
+export const toolsText = names => Object.entries((names || []).reduce((all, n) => ({...all, [n]: (all[n] || 0) + 1}), {}))
+  .map(([n, count]) => (TOOL_NAMES[n] || n) + (count > 1 ? ' ×' + count : '')).join(', ');
 function addToolLog(e, agent) {
   const v = e.view;
   let html = '<span class="detail">' + escapeHtml(v.summary || '') + '</span>';

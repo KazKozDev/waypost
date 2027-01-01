@@ -12,6 +12,7 @@
       <div class="view-inner">
         <button class="quiet back" id="back" type="button" hidden><svg class="icon small"><use href="#i-left"/></svg><span>Journal</span></button>
         <h2 class="task-title" id="title"></h2>
+        <div class="attachments task-files" id="task-files" hidden></div>
         <p class="caption notice" id="notice" hidden></p>
         <section id="journal"></section>
         <section id="agent-view" hidden></section>
@@ -24,8 +25,13 @@
     </div>
     <div class="dock">
       <p class="failure" id="composer-error" role="alert" hidden></p>
-      <div class="composer"><textarea id="message" rows="1" placeholder="Describe a task…" aria-label="Message to the swarm" autofocus></textarea><button class="send" id="send-button" type="button" aria-label="Send" title="Send (Enter)"><svg class="icon"><use href="#i-up"/></svg></button></div>
+      <div class="composer">
+        <div class="attachments" id="attachments-tray" hidden></div>
+        <div class="composer-row"><button class="knob flat" id="btn-attach" type="button" aria-label="Attach files" title="Attach files or pictures"><svg class="icon"><use href="#i-plus"/></svg></button><textarea id="message" rows="1" placeholder="Describe a task…" aria-label="Message to the swarm" autofocus></textarea><button class="send" id="send-button" type="button" aria-label="Send" title="Send (Enter)"><svg class="icon"><use href="#i-up"/></svg></button></div>
+      </div>
     </div>
+    <input type="file" id="file-input" multiple hidden>
+    <div class="drop" id="drag-drop-overlay" hidden><span>Drop files to attach</span></div>
   </div>
   <aside class="side" id="side" aria-label="Agents and progress" hidden>
     <div class="side-head"><h3 id="side-title">Agents</h3><button class="knob flat" id="side-close" type="button" aria-label="Close panel" title="Close panel"><svg class="icon small"><use href="#i-close"/></svg></button></div>

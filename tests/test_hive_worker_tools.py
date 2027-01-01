@@ -64,7 +64,7 @@ def test_call_waypost_chat_executes_tool_call_and_returns_final(monkeypatch: Any
         user="usr",
         session_id="hive-test",
         worktree=tmp_path,
-        log_fn=logs.append,
+        on_tool=lambda tool, arguments: logs.append(f"tool {tool}({arguments})"),
     )
     assert "Saved note" in reply
     assert (tmp_path / "note.txt").read_text(encoding="utf-8") == "verified"

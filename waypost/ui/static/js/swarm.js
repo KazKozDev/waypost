@@ -1,7 +1,8 @@
 // The Swarm page: which task is open, its state, its controls and views.
 import { $, api, closeMenu, confirmDialog, escapeHtml, growing, store } from './core.js';
+import { attachedFiles, encodeFiles, fileChipsHtml, takeFiles, wireFiles } from './chat-files.js';
 import { counts, exchangeEvent, resetExchanges } from './swarm-exchanges.js';
-import { addBubble, renderEvents, resetJournal, resultShown } from './swarm-journal.js';
+import { addBubble, renderEvents, resetJournal, resultShown, toolsText } from './swarm-journal.js';
 import { taskState } from './swarm-names.js';
 import { AGENT_STATUS, renderAgent, renderBoard, renderTasks } from './swarm-views.js';
 
@@ -36,6 +37,9 @@ function drawView() {
   title.classList.toggle('long', title.classList.contains('whole') || title.scrollHeight > title.clientHeight + 2);
   title.title = title.classList.contains('long') ? 'Show the whole task' : '';
   if (name === 'agent') renderAgent(run?.agents_detail?.find(a => a.name === agent), agent);
+  const files = name === 'journal' ? run?.attachments || [] : [];
+  $('task-files').hidden = !files.length;
+  $('task-files').innerHTML = fileChipsHtml(files);
   drawNotice();
   drawSide();
 }
@@ -115,11 +119,19 @@ function renderHiveJournal(board) {
     if (shownPosts.has(key)) continue;
     shownPosts.add(key);
     const [from, to] = String(post.author || '').split(' → '), mine = from === 'coordinator' && post.kind === 'post';
-    addBubble(mine ? 'You' : from, post.text, mine ? 'user' : post.kind === 'done' ? 'result' : 'agent',
-      {time: post.ts, note: [to && 'to ' + to.replaceAll('@', ''), {done: 'finished', brief: 'brief', system: 'system'}[post.kind]].filter(Boolean).join(' · ')});
+    if (post.kind === 'result') { addBubble('Answer', post.text, 'result', {time: post.ts, note: 'written by ' + from}); continue; }
+    // The assignment is for the agent; the reader needs who joined and as whom.
+    if (post.kind === 'brief') { addBubble(to?.replace('@', '') || from, /^\[Role: (.*)\]/.exec(post.text)?.[1] || post.text, 'agent', {time: post.ts, note: 'joined'}); continue; }
+    addBubble(mine ? 'You' : from, post.text, mine ? 'user' : 'agent',
+      {time: post.ts, note: [toolsText(post.tools), to && 'to ' + to.replaceAll('@', ''), {done: 'finished', system: 'system'}[post.kind]].filter(Boolean).join(' · ')});
   }
 }
+// The last tool call in the log: what the agent at work is doing now.
+const TOOL_LINE = /@(\S+): tool (\w+)\((.*)\)$/;
+let lastTool = null;
 function renderLog(events) {
+  const call = events.map(e => TOOL_LINE.exec(e.text)).filter(Boolean).at(-1);
+  if (call) lastTool = {agent: call[1], name: call[2], about: (/"(?:query|url|path)": "((?:[^"\\]|\\.)*)/.exec(call[3])?.[1] || '').replaceAll('\\"', '"')};
   const view = $('log-view');
   if (!logLines && !events.length) { view.innerHTML = '<p class="nothing">No activity yet.</p>'; return; }
   if (!logLines) view.innerHTML = '<div class="raw-log"></div>';
@@ -133,6 +145,7 @@ function drawLive(s) {
   const names = (s.agents_detail || []).filter(a => a.status === 'working').map(a => a.name);
   const active = (s.tasks || []).filter(t => ['working', 'checking'].includes(taskState(t)[0])).length;
   line.lastChild.textContent = names.length ? names.join(', ') + (names.length === 1 ? ' is working' : ' are working') : active ? active + (active === 1 ? ' task in progress' : ' tasks in progress') : 'Working';
+  if (lastTool && names.includes(lastTool.agent)) line.lastChild.textContent += ' · ' + lastTool.agent + ' ' + toolsText([lastTool.name]) + (lastTool.about ? ': ' + lastTool.about : '');
   $('journal').append(line);
 }
 
@@ -172,7 +185,7 @@ async function poll() {
 function openRun(id) {
   runId = id;
   run = null;
-  offset = 0; logLines = 0; shownPosts = new Set(); draftShown = false; sideHtml = '';
+  offset = 0; logLines = 0; lastTool = null; shownPosts = new Set(); draftShown = false; sideHtml = '';
   store.set(RUN_KEY, id || null);
   closeMenu();
   resetJournal();
@@ -226,23 +239,28 @@ function showError(message) { $('composer-error').textContent = message; $('comp
 const fit = growing($('message'), 180);
 async function send() {
   const text = $('message').value.trim();
-  if (!text || sending) return;
+  if (sending) return;
+  const picked = attachedFiles();
+  if (!text) { if (picked.length) showError('Say what to do with the files.'); return; }
   sending = true;
   $('send-button').disabled = true;
   showError('');
   try {
-    if (runId) await api('/v1/swarm/runs/' + runId + '/messages', {json: {text}});
+    const files = picked.length ? {files: await encodeFiles(picked)} : {};
+    if (runId) await api('/v1/swarm/runs/' + runId + '/messages', {json: {text, ...files}});
     else {
-      const created = await api('/v1/swarm/runs', {json: {task: text, engine: 'hive'}});
+      const created = await api('/v1/swarm/runs', {json: {task: text, engine: 'hive', ...files}});
       openRun(created.id);
       refreshRuns().catch(() => { /* the list refreshes again soon */ });
     }
+    takeFiles();
     $('message').value = '';
     fit();
     view.scrollTop = view.scrollHeight;
     poll();
   } catch (err) { showError(err.message); } finally { sending = false; $('send-button').disabled = false; }
 }
+wireFiles($('swarm'));
 $('send-button').addEventListener('click', send);
 $('message').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 

@@ -14,7 +14,7 @@ export function formatBytes(bytes) {
 
 export function addFiles(files) {
   for (const file of files) {
-    const item = {name: file.name, size: file.size, type: file.type, isImage: file.type.startsWith('image/'), dataUrl: null, textContent: null};
+    const item = {name: file.name, size: file.size, type: file.type, file, isImage: file.type.startsWith('image/'), dataUrl: null, textContent: null};
     attached = [...attached, item];
     if (!item.isImage && file.size >= MAX_TEXT_BYTES) continue;
     const reader = new FileReader();
@@ -23,6 +23,7 @@ export function addFiles(files) {
   }
   renderTray();
 }
+export const attachedFiles = () => attached;
 export function takeFiles() {
   const taken = attached;
   attached = [];
@@ -40,6 +41,16 @@ function renderTray() {
 }
 export const sentFilesHtml = files => (files || []).map(a => a.isImage && a.dataUrl
   ? '<img src="' + a.dataUrl + '" class="sent-image" alt="' + escapeHtml(a.name) + '">' : chip(a, '', 'sent') + '</span>').join('');
+
+// For the swarm the files go as they are: its agents open them themselves.
+const readBase64 = file => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+  reader.onerror = () => reject(new Error(file.name + ' could not be read.'));
+  reader.readAsDataURL(file);
+});
+export const encodeFiles = files => Promise.all(files.map(async a => ({name: a.name, data: a.size ? await readBase64(a.file) : ''})));
+export const fileChipsHtml = files => files.map(a => chip(a, '', 'sent') + '</span>').join('');
 
 export function payloadContent(text, files) {
   const texts = files.filter(a => !a.isImage && a.textContent).map(a => {

@@ -26,6 +26,7 @@ from .hive.ui_bridge import (
     hive_terminate,
     is_hive_run,
 )
+from .hive.attachments import decode_files
 from .store import RunStore
 
 
@@ -175,19 +176,22 @@ class SwarmService:
         (directory / "process.json").write_text(json.dumps({"pid": process.pid}))
 
     def create(self, task: str, *, model: str = "auto", privacy: str = "normal",
-               allow_python: bool = True, engine: str = "swarm") -> str:
+               allow_python: bool = True, engine: str = "swarm", files: list | None = None) -> str:
         if not task.strip():
             raise ValueError("Task must not be empty")
         if len(task) > 200_000:
             raise ValueError("Task is too long")
         if privacy not in {"normal", "strict"}:
             raise ValueError("Invalid privacy mode")
+        if files and engine != "hive":
+            raise ValueError("Files can be attached only to a Hive run")
         if engine == "hive":
+            decode_files(files)  # refuse bad files before a run appears
             run_id = uuid.uuid4().hex
             directory = self.root / run_id
             directory.mkdir()
             (directory / "task.txt").write_text(task)
-            hive_create_ui_run(directory, task, base_url=self.base_url, privacy=privacy)
+            hive_create_ui_run(directory, task, base_url=self.base_url, privacy=privacy, files=files)
             return run_id
         if importlib.util.find_spec("swarms") is None:
             raise RuntimeError("Swarms is not installed. Run: pip install -e '.[swarm]'")
@@ -335,13 +339,15 @@ class SwarmService:
             events.append(item)
         return {"events": events, "next_offset": min(len(lines), offset + 100)}
 
-    def message(self, run_id: str, text: str):
+    def message(self, run_id: str, text: str, *, files: list | None = None):
         if not text.strip():
             raise ValueError("Message must not be empty")
         directory = self.directory(run_id)
         if is_hive_run(directory):
-            hive_message(directory, text)
+            hive_message(directory, text, base_url=self.base_url, files=files)
             return
+        if files:
+            raise ValueError("Files can be attached only to a Hive run")
         store = RunStore(directory)
         store.update_control(message=text)
         store.event("user_message_queued", text=text)

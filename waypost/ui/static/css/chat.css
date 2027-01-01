@@ -62,15 +62,4 @@
 .searching div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Files */
-.attachments { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px -4px; }
-.attachment { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; padding: 6px 6px 6px 10px; border-radius: 12px; background: var(--raised); font-size: 12px; line-height: 16px; }
-.attachment.sent { padding-right: 10px; margin: 0 6px 6px 0; }
-.attachment .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment .size { color: var(--ash); flex: none; }
-.attachment img { width: 24px; height: 24px; margin-left: -4px; border-radius: 6px; object-fit: cover; }
-.attachment button { width: 20px; height: 20px; min-height: 0; display: grid; place-items: center; border-radius: 50%; color: var(--ash); }
-.attachment button:hover { color: var(--ink); }
-.attachment button .icon { width: 12px; height: 12px; }
-.sent-image { display: block; max-width: min(260px, 100%); max-height: 200px; margin: 0 0 8px; border-radius: 12px; }
-.drop { position: absolute; inset: 8px; z-index: 20; display: grid; place-items: center; pointer-events: none; border-radius: 20px; background: #000c; box-shadow: inset 0 0 0 1px var(--champagne); }
 @media (max-width: 700px) { .chat-scroll { padding: 20px 16px 36px; } .chat-dock { padding: 8px 12px 12px; } .message.user { max-width: 92%; } #mode-label { max-width: 150px; } }

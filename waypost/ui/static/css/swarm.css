@@ -1,5 +1,5 @@
 .swarm { height: 100%; display: flex; position: relative; }
-.work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.work { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .work-bar { flex: none; min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px; }
 .work-end { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 #panel-button .icon { transform: rotate(-90deg); transition: transform var(--motion); }
@@ -8,7 +8,12 @@
 .view { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #38383b transparent; }
 .view-inner { max-width: 808px; margin: 0 auto; padding: 20px 24px 36px; }
 .dock { flex: none; width: 100%; max-width: 808px; margin: 0 auto; padding: 8px 24px 20px; }
-.dock .composer { display: flex; align-items: flex-end; gap: 12px; padding: 12px 12px 12px 18px; }
+.dock .composer { padding: 12px; }
+.composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.dock .attachments { margin: 0 0 10px; }
+.is-start .composer-row { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.is-start .composer-row textarea { grid-column: 1 / -1; order: -1; padding-left: 6px; }
+.task-files { margin: 10px 0 0; }
 .dock textarea { padding: 5px 0; }
 .failure { color: var(--error); font-size: 13px; line-height: 18px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .hero { display: none; }
@@ -65,7 +70,7 @@
 .log details { margin-top: 6px; } .log summary { cursor: pointer; font-size: 12px; color: var(--ash); }
 .log pre { margin: 6px 0 0; max-height: 220px; overflow: auto; font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ash); }
 .live { display: flex; align-items: center; gap: 10px; padding: 16px 0 0 72px; font-size: 13px; color: var(--ash); border-top: 1px solid var(--seam); }
-.live i { width: 6px; height: 6px; border-radius: 50%; background: var(--ready); animation: breathe 1.6s ease-in-out infinite; }
+.live i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ready); animation: breathe 1.6s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: .25; } }
 .nothing { padding: 32px 0; color: var(--ash); font-size: 13px; border-top: 1px solid var(--seam); }
 
