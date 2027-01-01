@@ -4,6 +4,7 @@ __pycache__/
 var/
 .env
 .env.*
+!.env.example
 *.bak
 .DS_Store
 .pytest_cache/
@@ -15,3 +16,6 @@ macos/generated/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+
+# Personal tool settings
+.serena/

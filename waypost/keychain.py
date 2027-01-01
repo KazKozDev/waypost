@@ -107,6 +107,3 @@ def delete(account: str, service: str = SERVICE) -> bool:
     return True
 
 
-def clear_cache() -> None:
-    with _lock:
-        _cache.clear()

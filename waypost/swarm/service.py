@@ -351,8 +351,14 @@ class SwarmService:
                 and self.status(run_id)["status"] != "interrupted"):
             self._launch(directory, resume=True)
 
+    @staticmethod
+    def _refuse_hive(directory: Path, action: str) -> None:
+        if is_hive_run(directory):
+            raise RuntimeError(f"A Hive run cannot be {action}: stop it, or send it a message")
+
     def pause(self, run_id: str):
         directory = self.directory(run_id)
+        self._refuse_hive(directory, "paused")
         RunStore(directory).update_control(paused=True)
         RunStore(directory).event("pause_requested")
 
@@ -366,6 +372,7 @@ class SwarmService:
 
     def resume(self, run_id: str):
         directory = self.directory(run_id)
+        self._refuse_hive(directory, "resumed")
         RunStore(directory).update_control(paused=False, interrupt=False)
         RunStore(directory).event("resume_requested")
         if not self._running(directory):

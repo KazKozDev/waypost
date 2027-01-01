@@ -28,7 +28,6 @@ from .store import (
     DEFAULT_WAIT_TIMEOUT_S,
     DONE_TAG_RE,
     EXIT_DONE,
-    EXIT_OK,
     EXIT_RUNNING,
     EXIT_STOP,
     OUT_STATUSES,
@@ -1025,26 +1024,6 @@ def stop_bus(store: HiveStore) -> bool:
             return True
         time.sleep(0.2)
     return True
-
-
-def wait_hive(
-    store: HiveStore,
-    backend: WorkerBackend,
-    *,
-    timeout: float = DEFAULT_WAIT_TIMEOUT_S,
-    poll: float = DEFAULT_WAIT_POLL_S,
-) -> tuple[int, dict[str, Any]]:
-    """Wait until a new board entry or bus event appears."""
-    seen_count = len(store.load_entries())
-    deadline = time.time() + timeout
-    while True:
-        tick = bus_tick(store, backend)
-        entries = store.load_entries()
-        if len(entries) > seen_count or tick["events"]:
-            return EXIT_OK, {"new_entries": entries[seen_count:], "events": tick["events"]}
-        if time.time() >= deadline:
-            return EXIT_RUNNING, {"new_entries": [], "events": []}
-        time.sleep(poll)
 
 
 def format_status(store: HiveStore, backend: WorkerBackend | None = None) -> str:

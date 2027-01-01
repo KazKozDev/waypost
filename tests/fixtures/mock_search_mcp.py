@@ -2,7 +2,6 @@
 answers, and a way to die on request (to test the restart)."""
 import json
 import os
-import sys
 import time
 
 try:  # mcp 1.x

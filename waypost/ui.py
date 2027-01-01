@@ -12,14 +12,12 @@ import html
 import os
 from typing import Any
 
-# Load branded Waypost logo PNG (macos/icon-96.png or asesst/waypost.png)
+# Load branded Waypost logo PNG
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CANDIDATE_LOGOS = [
     os.path.join(_ROOT, "macos", "icon-96.png"),
-    os.path.join(_ROOT, "asesst", "waypost.png"),
     os.path.join(_ROOT, "macos", "icon.png"),
     "macos/icon-96.png",
-    "asesst/waypost.png",
 ]
 
 _LOGO_URI = None
@@ -52,7 +50,6 @@ if not _GLYPH_URI:
     _GLYPH_URI = _LOGO_URI
 
 FAVICON = _LOGO_URI
-LOGO = f'<img src="{_LOGO_URI}" width="22" height="22" alt="Waypost" style="border-radius:4px;flex-shrink:0;vertical-align:middle;object-fit:cover;">'
 # Chat avatar: the Waypost cross drawn as an outline instead of the app icon.
 # The app icon is a dark square — at 22px next to a line of text it reads as
 # a black block, and it cannot follow the light/dark theme. This inherits
@@ -65,8 +62,6 @@ AVATAR_MARK = (
     '<path d="M12 5v2M12 17v2M5 12h2M17 12h2" stroke-linecap="butt"/>'
     "</svg>"
 )
-
-LOGO_LARGE = f'<img src="{_GLYPH_URI}" width="70" height="70" alt="Waypost" style="object-fit:contain;">'
 
 # Markdown shared by the Chat and Swarm tabs: styles scoped to `.md`, and a
 # small GFM renderer. Everything is HTML-escaped first — model output never
@@ -1296,7 +1291,7 @@ function setStatus(s,fullBoard){currentStatus=s.status;const labels={starting:'S
   if(fullBoard)renderBoard(s.board);
   renderTasks(s.tasks);
   renderAgentTabs(s.agents_detail||[],s.max_agents||5,s.engine||'');
-  $('pause-button').disabled=!s.running||s.paused;$('resume-button').disabled=!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;$('delete-button').disabled=false;
+  const hive=s.engine==='hive';$('pause-button').disabled=hive||!s.running||s.paused;$('resume-button').disabled=hive||!(s.paused||['interrupted','failed','needs_attention'].includes(s.status));$('interrupt-button').disabled=!s.running;$('delete-button').disabled=false;
   if(['completed','partial'].includes(s.status)&&s.draft&&finalRound!==s.round){finalRound=s.round;addBubble('Swarm result',s.draft,'result')}
   if(['failed','partial','needs_attention','budget_exhausted'].includes(s.status)&&s.error)showError(s.error);
   else if(s.status!=='starting')showError('');

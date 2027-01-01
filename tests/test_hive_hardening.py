@@ -3,10 +3,8 @@ event loop, and what happens to a run when the app closes."""
 from __future__ import annotations
 
 import asyncio
-import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest

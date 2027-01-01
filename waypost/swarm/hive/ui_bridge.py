@@ -445,7 +445,7 @@ def hive_add_agent(
         chosen_model = str(state.get("agents", {}).get(chosen_name, {}).get("model") or "auto")
 
     chosen_role = (role or "").strip() or _EXTRA_AGENT_ROLES.get(
-        chosen_name, f"Specialist — critique peers and contribute to the board"
+        chosen_name, "Specialist — critique peers and contribute to the board"
     )
     chosen_brief = (brief or "").strip() or (
         f"Join the ongoing debate on `{state.get('goal', '')}`. "

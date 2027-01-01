@@ -4,6 +4,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from waypost.swarm.hive.bus import assign_worker, init_hive, post_message
 from waypost.swarm.hive.store import HiveStore
 from waypost.swarm.hive.ui_bridge import register_hive_in_ui
@@ -101,3 +103,18 @@ def test_ui_hive_create_and_max_five_agents(tmp_path: Path) -> None:
     # 6th agent must be refused
     with pytest.raises(RuntimeError, match="maximum of 5"):
         hive_add_agent(run_dir, start_bus_if_stopped=False)
+
+
+def test_a_hive_run_refuses_pause_and_resume(tmp_path: Path, monkeypatch) -> None:
+    """Its bus has no pause, and the resume command belongs to another engine."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    init_hive(repo, "goal")
+    service = SwarmService(tmp_path / "swarm-ui", "http://127.0.0.1:1")
+    run_id = register_hive_in_ui(tmp_path / "swarm-ui", repo)
+    monkeypatch.setattr(service, "_launch", lambda *a, **k: pytest.fail("launched"))
+
+    for action in (service.pause, service.resume):
+        with pytest.raises(RuntimeError, match="Hive"):
+            action(run_id)

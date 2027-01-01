@@ -290,10 +290,3 @@ def _load_head(path: str | None):
         return None
 
 
-def embed_text(text: str):
-    """Embedding for the semantic cache, independent of the L1 classifier.
-    Returns None if the model2vec package is not installed."""
-    encoder = _static_encoder()
-    if encoder is None:
-        return None
-    return encoder.encode([text[:4000]])[0]

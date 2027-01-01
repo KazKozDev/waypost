@@ -70,7 +70,7 @@ TOOL_COERCION_RE = re.compile(
 
 # Hidden text: zero-width, unicode tag block (U+E0000..U+E007F),
 # HTML comments and suspiciously long base64.
-HIDDEN_RE = re.compile(r"[​-‏‪-‮⁠-⁤\U000e0000-\U000e007f]")
+HIDDEN_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\U000e0000-\U000e007f]")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 BASE64_BLOB_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{200,}={0,2}")
 

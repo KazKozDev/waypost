@@ -48,6 +48,7 @@ class BatchItem:
     batch_id: str
     custom_id: str
     body: dict[str, Any]
+    seq: int
     status: str = PENDING
     response: dict[str, Any] | None = None
     error: str | None = None
@@ -209,10 +210,19 @@ class BatchQueue:
                 (CANCELLED, batch_id, PENDING, RUNNING),
             )
             c.execute(
-                "UPDATE batches SET status=?, completed_at=? WHERE id=?",
-                (CANCELLED, time.time(), batch_id),
+                "UPDATE batches SET status=?, completed_at=? WHERE id=? "
+                "AND status IN (?,?)",
+                (CANCELLED, time.time(), batch_id, PENDING, RUNNING),
             )
         return self.get(batch_id)
+
+    def recover(self) -> int:
+        """Put back items a stopped worker left running. Only for a worker
+        that is starting: the instance lock allows one server per database."""
+        with self._lock, self._conn() as c:
+            return c.execute(
+                "UPDATE batch_items SET status=? WHERE status=?", (PENDING, RUNNING)
+            ).rowcount
 
     def claim(self, limit: int = 4) -> list[BatchItem]:
         """Take items to work on. Items of expired batches are marked
@@ -244,17 +254,9 @@ class BatchQueue:
                     (RUNNING, r[0], PENDING),
                 )
         return [
-            BatchItem(batch_id=r[0], custom_id=r[2], body=json.loads(r[3]))
+            BatchItem(batch_id=r[0], seq=r[1], custom_id=r[2], body=json.loads(r[3]))
             for r in rows
         ]
-
-    def _seq_of(self, batch_id: str, custom_id: str) -> int | None:
-        with self._conn() as c:
-            row = c.execute(
-                "SELECT seq FROM batch_items WHERE batch_id=? " "AND custom_id=?",
-                (batch_id, custom_id),
-            ).fetchone()
-        return row[0] if row else None
 
     def finish(
         self,
@@ -268,18 +270,18 @@ class BatchQueue:
         in the queue. This is not an error: there is still time until the
         end of the window."""
         status = PENDING if requeue else (DONE if response else FAILED)
-        seq = self._seq_of(item.batch_id, item.custom_id)
         with self._lock, self._conn() as c:
             c.execute(
                 "UPDATE batch_items SET status=?, response=?, error=?, ts=? "
-                "WHERE batch_id=? AND seq=?",
+                "WHERE batch_id=? AND seq=? AND status=?",
                 (
                     status,
                     json.dumps(response, ensure_ascii=False) if response else None,
                     error,
                     time.time(),
                     item.batch_id,
-                    seq,
+                    item.seq,
+                    RUNNING,  # not one cancelled meanwhile
                 ),
             )
             left = c.execute(
@@ -289,8 +291,9 @@ class BatchQueue:
             ).fetchone()[0]
             if left == 0:
                 c.execute(
-                    "UPDATE batches SET status=?, completed_at=? WHERE id=?",
-                    (DONE, time.time(), item.batch_id),
+                    "UPDATE batches SET status=?, completed_at=? "
+                    "WHERE id=? AND status=?",
+                    (DONE, time.time(), item.batch_id, RUNNING),
                 )
 
     def stats(self) -> dict[str, Any]:
@@ -333,6 +336,8 @@ class BatchWorker:
     def start(self) -> None:
         if self._task is None or self._task.done():
             self._stop = asyncio.Event()
+            if n := self.queue.recover():
+                log.info("BATCH %d interrupted items back in the queue", n)
             self._task = asyncio.create_task(self.run())
 
     async def stop(self) -> None:

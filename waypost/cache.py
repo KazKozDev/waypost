@@ -4,7 +4,7 @@ L0 — exact: SHA-256 of the canonicalized request. Zero false-hit risk,
 near-zero cost. Done first.
 L1 — prefix caching on the provider side. Needs no code, only
 discipline: a stable block order and sticky routing
-(see router.Router._sticky and normalize_order below).
+(see router.Router._sticky).
 L2 — semantic. An extension point: a bi-encoder fetches candidates, a
 cross-encoder confirms. Do not enable without a verifier — "compare A
 and B" and "compare B and A" are close in vector space, but the answers
@@ -64,15 +64,6 @@ def cacheable(req: ChatRequest) -> bool:
     if req.no_cache or req.stream:
         return False
     return req.temperature == 0.0
-
-
-def normalize_order(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Stabilize the prefix for the provider-side cache: system blocks
-    first, order within preserved. Do not reorder anything beyond this —
-    any permutation breaks the prefix entirely."""
-    system = [m for m in messages if m.get("role") == "system"]
-    rest = [m for m in messages if m.get("role") != "system"]
-    return system + rest
 
 
 class ExactCache:

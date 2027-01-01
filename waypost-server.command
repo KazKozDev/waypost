@@ -15,31 +15,20 @@ printf '\033]0;waypost :%s\007' "$PORT"
 printf '\n  waypost — local router for free LLMs\n'
 printf '  %s\n\n' "$(pwd)"
 
-# If already running, kill the old process so we restart cleanly.
-LOCK_FILE="var/router.lock"
-if [[ -f "$LOCK_FILE" ]]; then
-    LOCK_PID=$(cat "$LOCK_FILE" 2>/dev/null | tr -d '[:space:]')
-    if [[ -n "$LOCK_PID" ]] && kill -0 "$LOCK_PID" 2>/dev/null; then
-        printf '  Stopping previous waypost instance (PID %s)...\n' "$LOCK_PID"
-        kill -15 "$LOCK_PID" 2>/dev/null
-        sleep 0.5
-        if kill -0 "$LOCK_PID" 2>/dev/null; then
-            kill -9 "$LOCK_PID" 2>/dev/null
-        fi
-    fi
+# Never stop anything here: the port may belong to another program, and a
+# running Waypost may be in the middle of an answer.
+if curl -sf -m 2 "${URL}/health" >/dev/null 2>&1; then
+    printf '  Already running at %s\n' "$URL"
+    printf '  Press Enter to close this window.'
+    read -r _
+    exit 0
 fi
-
-# Ensure port is free (kill any process holding the port)
-PIDS=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null)
-if [[ -n "$PIDS" ]]; then
-    printf '  Freeing port %s (PID: %s)...\n' "$PORT" "$PIDS"
-    kill -15 $PIDS 2>/dev/null
-    sleep 0.5
-    PIDS_STILL=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null)
-    if [[ -n "$PIDS_STILL" ]]; then
-        kill -9 $PIDS_STILL 2>/dev/null
-        sleep 0.5
-    fi
+if lsof -tiTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    printf '  Port %s is taken by another program. Close it, or start with\n' "$PORT"
+    printf '  another port: ROUTER_PORT=8090 ./waypost-server.command\n'
+    printf '  Press Enter to close this window.'
+    read -r _
+    exit 1
 fi
 
 if [[ -x .venv/bin/python ]]; then

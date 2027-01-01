@@ -205,6 +205,12 @@ def classify_error(
     return ProviderError(Verdict.OK, status, "")
 
 
+def _connection_error(exc: httpx.RequestError) -> ProviderError:
+    """No answer, or one cut off: the provider failed, not the request.
+    Anything but a ProviderError would end the whole fallback ladder."""
+    return ProviderError(Verdict.RETRY, 408, str(exc) or type(exc).__name__, 1.0)
+
+
 class OpenAICompatAdapter:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
@@ -256,13 +262,16 @@ class OpenAICompatAdapter:
                 headers=self._headers(o, api_key, idempotency_key),
                 timeout=timeout,
             )
-        except (httpx.TimeoutException, httpx.ConnectError) as exc:
-            raise ProviderError(Verdict.RETRY, 408, str(exc), 1.0) from exc
+        except httpx.RequestError as exc:
+            raise _connection_error(exc) from exc
 
         self._report_limits(o, api_key, r.headers)
         if r.status_code >= 400:
             raise classify_error(r.status_code, r.text, r.headers)
-        return r.json()
+        try:
+            return r.json()
+        except ValueError as exc:
+            raise ProviderError(Verdict.SWITCH, 502, "upstream answer is not JSON") from exc
 
     async def stream(
         self,
@@ -308,8 +317,8 @@ class OpenAICompatAdapter:
                     async for chunk in r.aiter_bytes():
                         yield chunk
                     return
-        except (httpx.TimeoutException, httpx.ConnectError) as exc:
-            raise ProviderError(Verdict.RETRY, 408, str(exc), 1.0) from exc
+        except httpx.RequestError as exc:
+            raise _connection_error(exc) from exc
 
     async def list_models(
         self, o: Offering, timeout: float = 30.0
@@ -320,11 +329,6 @@ class OpenAICompatAdapter:
         if r.status_code >= 400:
             raise classify_error(r.status_code, r.text, r.headers)
         return r.json().get("data", [])
-
-
-def parse_usage(body: dict[str, Any]) -> tuple[int, int]:
-    u = body.get("usage") or {}
-    return int(u.get("prompt_tokens", 0)), int(u.get("completion_tokens", 0))
 
 
 def sse_event(payload: dict[str, Any]) -> bytes:

@@ -48,8 +48,6 @@ INDICATORS = {
                      "terms": ("unemployment", "paro", "desempleo")},
 }
 
-ALL_INDICATORS = tuple(INDICATORS)
-
 # coverage: (indicators, entities, kind, horizon in years from the current
 # year: (first, last); "latest" for actual data), basis.
 PUBLISHERS = {

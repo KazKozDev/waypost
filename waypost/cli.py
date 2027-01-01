@@ -26,6 +26,9 @@ from pathlib import Path
 
 import httpx
 
+from .config import read_env
+from .keys import update_env_file
+
 # Variable name → a hint where to get the key. Free tiers only: there
 # are no paid providers in the manifest.
 KEYS = [
@@ -46,37 +49,7 @@ ENV_PATH = Path(".env")
 
 
 def _read_env() -> dict[str, str]:
-    if not ENV_PATH.exists():
-        return {}
-    out: dict[str, str] = {}
-    for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        out[k.strip()] = v.strip()
-    return out
-
-
-def _write_env(env: dict[str, str]) -> None:
-    lines = (
-        ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
-    )
-    seen: set[str] = set()
-    out: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#") and "=" in stripped:
-            k = stripped.partition("=")[0].strip()
-            if k in env:
-                out.append(f"{k}={env[k]}")
-                seen.add(k)
-                continue
-        out.append(line)
-    for k, v in env.items():
-        if k not in seen:
-            out.append(f"{k}={v}")
-    ENV_PATH.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return read_env(ENV_PATH)
 
 
 def _mask(v: str) -> str:
@@ -89,9 +62,7 @@ def _mask(v: str) -> str:
 
 
 def cmd_keys_set(args: argparse.Namespace) -> None:
-    env = _read_env()
-    env[args.name] = args.value
-    _write_env(env)
+    update_env_file({args.name: args.value}, ENV_PATH)
     print(f"{args.name} written to {ENV_PATH}")
 
 
@@ -124,16 +95,14 @@ def cmd_keys_keychain(args: argparse.Namespace) -> None:
         return
     env = _read_env()
     names = [args.name] if args.name else [n for n, _ in KEYS if env.get(n)]
-    moved = 0
+    moved: list[str] = []
     for name in names:
         value = env.get(name)
         if not value:
             print(f"  {name}: no value in .env")
             continue
         if keychain.put(name, value):
-            moved += 1
-            if args.purge:
-                env.pop(name, None)
+            moved.append(name)
             print(
                 f"  {name}: moved to Keychain"
                 + (" and removed from .env" if args.purge else "")
@@ -141,8 +110,8 @@ def cmd_keys_keychain(args: argparse.Namespace) -> None:
         else:
             print(f"  {name}: failed to write")
     if args.purge and moved:
-        _write_env(env)
-    print(f"keys moved: {moved}. Lookup order: " f"environment variable → Keychain")
+        update_env_file({name: None for name in moved}, ENV_PATH)
+    print(f"keys moved: {len(moved)}. Lookup order: " f"environment variable → Keychain")
 
 
 def cmd_keys_status(_: argparse.Namespace) -> None:
@@ -159,6 +128,7 @@ def cmd_keys_status(_: argparse.Namespace) -> None:
 
 def cmd_keys_interactive(_: argparse.Namespace) -> None:
     env = _read_env()
+    entered: dict[str, str | None] = {}
     print("Enter keys (empty value to skip).")
     for name, where in KEYS:
         current = env.get(name, "")
@@ -167,8 +137,8 @@ def cmd_keys_interactive(_: argparse.Namespace) -> None:
             prompt += f" (current {_mask(current)})"
         val = getpass.getpass(f"  {prompt}: ").strip()
         if val:
-            env[name] = val
-    _write_env(env)
+            entered[name] = val
+    update_env_file(entered, ENV_PATH)
     print(f"Done. Keys saved to {ENV_PATH}")
 
 
