@@ -472,39 +472,40 @@ def test_chat_html_endpoints(client):
         assert r.status_code == 200
         assert "text/html" in r.headers["content-type"]
         assert "Waypost — Chat" in r.text
-        # The empty state is the router's status, not a generic hero.
-        assert "Router status" in r.text
-        assert "--accent:" in r.text
-        assert "prefers-color-scheme: dark" in r.text
-        assert "app-sidebar" in r.text
-        assert 'id="mode-select"' in r.text
+        # Diagnostics are available on the start screen.
+        assert 'id="status-count"' in r.text and 'id="pool"' in r.text
+        assert 'class="topbar"' in r.text
+        assert 'id="mode-menu"' in r.text
+    # One dark look, whatever the system setting is.
+    css = client.get("/static/css/tokens.css").text
+    assert "color-scheme: only dark" in css and "prefers-color-scheme" not in css
 
 
 def test_models_and_stats_html_rendering(client):
     # Unified Models & Providers HTML
     r_models = client.get("/v1/models", headers={"Accept": "text/html"})
     assert r_models.status_code == 200
-    assert "Models & Providers" in r_models.text
-    assert "claude-header" in r_models.text
+    assert "Models &amp; Providers" in r_models.text
+    assert 'class="router-head"' in r_models.text
 
     # Local Providers HTML
     r_local = client.get("/v1/local", headers={"Accept": "text/html"})
     assert r_local.status_code == 200
-    assert "Models & Providers" in r_local.text or "Local Providers" in r_local.text
-    assert "claude-header" in r_local.text
+    assert "Models &amp; Providers" in r_local.text or "Local Providers" in r_local.text
+    assert 'class="router-head"' in r_local.text
 
     # Analytics & Stats HTML
     r_stats = client.get("/v1/stats", headers={"Accept": "text/html"})
     assert r_stats.status_code == 200
     assert (
-        "Analytics & Stats" in r_stats.text or "Analytics & Telemetry" in r_stats.text
+        "Analytics &amp; Stats" in r_stats.text
     )
-    assert "claude-header" in r_stats.text
+    assert 'class="router-head"' in r_stats.text
 
     # Pricing HTML
     r_pricing = client.get("/v1/pricing", headers={"Accept": "text/html"})
     assert r_pricing.status_code == 200
-    assert "claude-header" in r_pricing.text
+    assert 'class="router-head"' in r_pricing.text
 
 
 def test_routing_profile_and_savings_in_server(client):
@@ -552,7 +553,7 @@ def test_providers_page_and_key_management(client, tmp_path, monkeypatch):
     # GET /providers HTML
     r_page = client.get("/providers")
     assert r_page.status_code == 200
-    assert "Providers & API Keys" in r_page.text
+    assert "Providers &amp; API Keys" in r_page.text
     assert "GROQ_API_KEY" in r_page.text
     assert "Providers" in r_page.text
 

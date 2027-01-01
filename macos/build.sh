@@ -21,7 +21,7 @@ echo "▸ swiftc..."
 swiftc \
   -O \
   -target arm64-apple-macos14.0 \
-  macos/WaypostBar.swift macos/generated/BuildConfig.swift \
+  macos/WaypostBar.swift macos/GlassWindow.swift macos/generated/BuildConfig.swift \
   -o "$APP/Contents/MacOS/Waypost" \
   -parse-as-library \
   -framework Cocoa -framework SwiftUI -framework WebKit \

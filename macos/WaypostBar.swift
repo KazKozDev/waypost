@@ -21,7 +21,7 @@ struct WaypostBarApp: App {
 // Controller for opening pages in a dedicated native macOS window.
 final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate {
     static let shared = AppWindowController()
-    private var window: NSWindow?
+    private var window: GlassWindow?
     private var webView: WKWebView?
     private var requestedPage: URLRequest?
     private var pageNavigation: WKNavigation?
@@ -71,20 +71,11 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         wv.navigationDelegate = self
         self.webView = wv
 
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 740),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
+        let win = GlassWindow(page: wv, size: NSSize(width: 960, height: 740))
         win.minSize = NSSize(width: 640, height: 500)
         win.center()
         win.title = title
-        win.titlebarAppearsTransparent = true
-        win.titleVisibility = .hidden
-        win.isReleasedWhenClosed = false
         win.delegate = self
-        win.contentView = wv
 
         self.window = win
         win.makeKeyAndOrderFront(nil)
@@ -97,6 +88,9 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
     }
 
     // MARK: - WKNavigationDelegate
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { window?.syncPage() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { window?.syncPage() }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard let navigation, navigation === pageNavigation, let request = requestedPage else { return }
         let failure = error as NSError
@@ -114,10 +108,11 @@ final class AppWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNav
         }
         pageNavigation = nil
         webView.loadHTMLString("""
-            <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
-            <body style="font: 16px -apple-system; margin: 48px">
-            <h1>Waypost could not load</h1>
-            <p>Check the server status in the menu bar, then choose Open Waypost again.</p>
+            <!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark">
+            <body style="margin: 0; height: 100vh; display: grid; place-content: center; text-align: center;
+                         background: #000; color: #E7E5E2; font: 15px/22px -apple-system">
+            <h1 style="margin: 0 0 8px; font-size: 23px; font-weight: 350">Waypost could not load</h1>
+            <p style="margin: 0; color: #AEACA9">Check the server status in the menu bar, then choose Open Waypost again.</p>
             </body>
             """, baseURL: nil)
     }

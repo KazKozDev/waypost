@@ -304,7 +304,7 @@ def test_probe_endpoint_html(client):
     assert r.status_code == 200
     assert "text/html" in r.headers["content-type"]
     assert (
-        "Health & Probes" in r.text
+        "Health &amp; Probes" in r.text
         or "Waypost — Provider & Model Health Monitor" in r.text
         or "Waypost — Provider &amp; Model Health Monitor" in r.text
     )

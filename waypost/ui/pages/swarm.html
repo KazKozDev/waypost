@@ -1,0 +1,54 @@
+<div class="swarm is-start" id="swarm">
+  <div class="work">
+    <div class="work-bar">
+      <button class="quiet" id="history-button" type="button" data-menu="history-menu" aria-haspopup="true" aria-expanded="false" hidden><span>Task history</span><svg class="icon small"><use href="#i-down"/></svg></button>
+      <div class="work-end" id="run-controls" hidden>
+        <button class="quiet" id="panel-button" type="button" aria-controls="side" aria-expanded="false" title="Agents, board and progress"><i class="dot" id="run-dot"></i><span id="run-state"></span><svg class="icon small"><use href="#i-down"/></svg></button>
+        <button class="knob" id="actions-button" type="button" data-menu="run-actions" data-align="end" aria-label="Task actions" title="Task actions" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#i-more"/></svg></button>
+      </div>
+    </div>
+    <div class="hero"><img src="/static/img/face.png" alt="" draggable="false"><h1>What should the swarm do?</h1><p>Agents plan the work, share progress and check the result.</p></div>
+    <div class="view" id="view">
+      <div class="view-inner">
+        <button class="quiet back" id="back" type="button" hidden><svg class="icon small"><use href="#i-left"/></svg><span>Journal</span></button>
+        <h2 class="task-title" id="title"></h2>
+        <p class="caption notice" id="notice" hidden></p>
+        <section id="journal"></section>
+        <section id="agent-view" hidden></section>
+        <section id="board-view" hidden></section>
+        <section id="peer-view" hidden></section>
+        <section id="review-view" hidden></section>
+        <section id="tasks-view" hidden></section>
+        <section id="log-view" hidden></section>
+      </div>
+    </div>
+    <div class="dock">
+      <p class="failure" id="composer-error" role="alert" hidden></p>
+      <div class="composer"><textarea id="message" rows="1" placeholder="Describe a task…" aria-label="Message to the swarm" autofocus></textarea><button class="send" id="send-button" type="button" aria-label="Send" title="Send (Enter)"><svg class="icon"><use href="#i-up"/></svg></button></div>
+    </div>
+  </div>
+  <aside class="side" id="side" aria-label="Agents and progress" hidden>
+    <div class="side-head"><h3 id="side-title">Agents</h3><button class="knob flat" id="side-close" type="button" aria-label="Close panel" title="Close panel"><svg class="icon small"><use href="#i-close"/></svg></button></div>
+    <nav id="side-nav" aria-label="Views"></nav>
+    <button class="row" id="add-agent" type="button" hidden><svg class="icon small"><use href="#i-plus"/></svg><span>Add agent</span><small id="agent-count"></small></button>
+    <form class="add-form" id="add-form" hidden>
+      <input class="input" id="agent-role" aria-label="Role of the new agent" placeholder="Role, or empty for automatic" autocomplete="off" maxlength="300">
+      <div><button class="pill" type="button" id="add-cancel">Cancel</button><button class="pill main" id="add-submit">Add</button></div>
+    </form>
+    <p class="caption side-foot" id="run-meta"></p>
+  </aside>
+</div>
+
+<div class="popover wide" id="history-menu" hidden>
+  <input class="input" id="history-filter" placeholder="Find a task" aria-label="Find a task" autocomplete="off" data-keep>
+  <button class="item" id="history-new" type="button"><svg class="icon small"><use href="#i-plus"/></svg>New task<span class="end">⌘K</span></button>
+  <div id="history-list"></div>
+</div>
+<div class="popover" id="run-actions" hidden>
+  <button class="item" id="new-button" type="button">New task<span class="end">⌘K</span></button>
+  <button class="item" id="pause-button" type="button" hidden>Pause</button>
+  <button class="item" id="resume-button" type="button" hidden>Resume</button>
+  <button class="item" id="interrupt-button" type="button" hidden>Interrupt</button>
+  <hr>
+  <button class="item danger" id="delete-button" type="button">Delete task…</button>
+</div>
