@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 
@@ -199,6 +200,8 @@ def test_same_round_duplicate_name_is_noted_and_never_overwrites(tmp_path):
     assert (tmp_path / "artifacts/r1/writer/CHECKLIST.md").read_text() == "original"
 
 
+@pytest.mark.skipif(not os.access(WorkspaceTools.SANDBOX_EXEC, os.X_OK),
+                    reason="agent code runs only inside the macOS sandbox")
 def test_python_result_and_timeout(tmp_path):
     tools = WorkspaceTools(tmp_path, "out", allow_python=True)
     result = json.loads(tools.execute("run_python", {"code": "print(6 * 7)"}))

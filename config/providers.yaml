@@ -115,6 +115,14 @@ providers:
         caps: [tools, json, stream]
         quality_score: 0.80
         ttft_p50_ms: 300
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: qwen/qwen3.6-27b
+        tier: M
+        ctx_window: 131072
+        max_output: 16384
+        caps: [tools, json, stream]
+        quality_score: 0.76
+        ttft_p50_ms: 400
       - id: openai/gpt-oss-20b
         tier: M
         ctx_window: 131072
@@ -185,12 +193,52 @@ providers:
         caps: [tools, stream]
         quality_score: 0.86
         ttft_p50_ms: 1400
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      # Left out: kimi-k3.1-pro, minimax-m3.1-flash, step-5-preview and
+      # glm-5.3-flash time out on this key.
+      - id: nvidia/nemotron-3.5-super-vl-120b-a12b
+        tier: L
+        ctx_window: 1000000
+        caps: [tools, json, stream]
+        quality_score: 0.8
+        ttft_p50_ms: 900
+      - id: thinkingmachines/inkling-2-small
+        tier: L
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.8
+        ttft_p50_ms: 1700
+      - id: qwen/qwen4-35b-a3b
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.78
+        ttft_p50_ms: 1200
+      - id: nvidia/nemotron-3.5-lightning-30b-a3b
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 2300
+      - id: thinkingmachines/inkling-2-mini
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.7
+        ttft_p50_ms: 600
+      - id: poolside/laguna-xs-2.1
+        tier: M
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.7
+        ttft_p50_ms: 600
 
   # -------------------------------------------------------------- Cerebras
   # Removed 2026-09-28: nothing on this key answers for free — gpt-oss-120b
   # and qwen-3.8-27b return 402 (billing required), llama3.1-70b and
   # gemma-4-31b are archived (404). Put the section back after adding
   # billing: base_url https://api.cerebras.ai/v1, api_key_env CEREBRAS_API_KEY.
+  # Checked again 2027-01-01: all three models it lists still return 402.
 
   # -------------------------------------------------------------- Mistral
   # Experiment plan: ~1B tokens/month, ~1 RPS. Data may go to training.
@@ -216,6 +264,13 @@ providers:
         caps: [tools, json, stream]
         quality_score: 0.68
         ttft_p50_ms: 600
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: ministral-3b-latest
+        tier: S
+        ctx_window: 131072
+        caps: [tools, json, stream]
+        quality_score: 0.45
+        ttft_p50_ms: 300
       - id: ministral-8b-latest
         tier: S
         ctx_window: 256000
@@ -244,6 +299,19 @@ providers:
         caps: [tools, json, vision, stream]
         quality_score: 0.78
         ttft_p50_ms: 850
+      # Checked 2027-01-01 with this plan's key: a tool call and JSON mode work.
+      - id: gemini-3.5-flash-lite
+        tier: M
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 500
+      - id: gemini-3.1-flash-lite
+        tier: S
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.66
+        ttft_p50_ms: 400
       - id: gemini-flash-latest
         tier: M
         ctx_window: 1048576
@@ -256,6 +324,8 @@ providers:
   # Removed 2026-09-28: the key is rejected (401 "Token is invalid"). Put
   # the section back with a new key: base_url https://api.siliconflow.cn/v1,
   # api_key_env SILICONFLOW_API_KEY.
+  # 2027-01-01: the key works on the international api.siliconflow.com, but
+  # no model there is confirmed free, so it stays out.
 
   # --------------------------------------------------------------- Zhipu
   # GLM-4.7-Flash: 200K context for free, 1 concurrent request.
