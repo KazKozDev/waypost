@@ -585,20 +585,16 @@ class Registry:
         ]
 
     # ------------------------------------------------------------- swap
-    def offerings_map(self) -> dict[str, Offering]:
-        """The live mapping. Callers must treat it as read-only."""
-        return self._offerings
-
     def carry_over(self, fresh: list[Offering]) -> list[Offering]:
         """Copy learned runtime state from the live pool onto a rebuilt one."""
         for o in fresh:
             old = self._offerings.get(o.key)
             if old is None:
                 continue
-            for field in LEARNED_FIELDS:
-                value = getattr(old, field, None)
+            for name in LEARNED_FIELDS:
+                value = getattr(old, name, None)
                 if value is not None:
-                    setattr(o, field, value)
+                    setattr(o, name, value)
             # List prices learned from /models (Groq); a manifest price wins.
             if o.price_in is None and old.price_in is not None:
                 o.price_in, o.price_out = old.price_in, old.price_out

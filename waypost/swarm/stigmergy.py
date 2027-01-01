@@ -1017,12 +1017,11 @@ class StigmergyMixin:
         moves every cell of the call on (proposed, absent here, or this
         family struck), so the calls are bounded before the first one."""
         from . import cells as ex
-        from .engine import LATEST_OBSERVATION_LIMIT, ModelUnavailable
+        from .engine import ModelUnavailable
         with self.budget.lock:
             record = self.state["records"].setdefault(key, {"history": [], "steps": 0, "status": "running"})
         by_id = {c["id"]: c for c in self.state["cells"]}
         mine = [by_id[i] for i in task["cells"]]
-        lang = self.state["spec"]["language"]
         labels = {c["id"]: specs.label(c, "en") for c in mine}
         from .documents import DocumentStore
         store = DocumentStore(self.store.workspace)

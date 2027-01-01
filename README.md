@@ -769,7 +769,7 @@ NAME`, `/privacy strict`, `/temp 0.7`, `/stream on|off`, `/clear`,
 ## Tests
 
 ```bash
-python -m pytest -q          # 165 tests
+python -m pytest -q
 ```
 
 None of them hits the network: upstreams are replaced with

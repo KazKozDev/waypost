@@ -6,6 +6,7 @@ updating active in-memory environment variables, and masking keys for UI display
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -126,42 +127,45 @@ def get_active_key(env_var: str, alt_env_vars: list[str] | None = None) -> str |
     return None
 
 
-def read_env_file() -> dict[str, str]:
-    """Reads key-value pairs from .env."""
-    if not ENV_FILE.exists():
-        return {}
-    out: dict[str, str] = {}
-    try:
-        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" in line:
-                k, _, v = line.partition("=")
-                k = k.strip()
-                v = v.strip().strip("'\"")
-                if k:
-                    out[k] = v
-    except Exception:
-        pass
-    return out
+def key_names() -> set[str]:
+    """Every variable a provider's key may live in."""
+    return {
+        name
+        for p in PROVIDER_DEFS
+        for name in (p["env_var"], *p.get("alt_env_vars", []))
+    }
 
 
-def write_env_file(data: dict[str, str]) -> None:
-    """Writes key-value pairs to .env with 0600 permissions."""
-    lines = [
-        "# Waypost secure configuration",
-        "# Automatically managed — keep confidential",
-    ]
-    for k, v in sorted(data.items()):
-        if v:
-            lines.append(f"{k}={v}")
-    content = "\n".join(lines) + "\n"
-    ENV_FILE.write_text(content, encoding="utf-8")
+def is_valid_key(value: str) -> bool:
+    """One printable token: a line break would write a second setting."""
+    return bool(value) and value.isprintable() and not any(c.isspace() for c in value)
+
+
+def update_env_file(changes: dict[str, str | None], path: Path | None = None) -> None:
+    """Set (or, for None, remove) variables in an env file and leave every
+    other line as it is. The file is replaced in one step and is private
+    from the start; if it cannot be read, nothing is written."""
+    target = (path or ENV_FILE).resolve()
+    lines = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+    out: list[str] = []
+    written: set[str] = set()
+    for line in lines:
+        name = line.partition("=")[0].strip()
+        if "=" not in line or name not in changes:
+            out.append(line)
+        elif changes[name] is not None and name not in written:
+            out.append(f"{name}={changes[name]}")
+            written.add(name)
+    out += [f"{k}={v}" for k, v in changes.items() if v is not None and k not in written]
+
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".env.")  # mode 0600
     try:
-        os.chmod(ENV_FILE, 0o600)
-    except Exception:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+        os.replace(tmp, target)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def save_key(env_var: str, key_value: str) -> bool:
@@ -173,27 +177,16 @@ def save_key(env_var: str, key_value: str) -> bool:
     if not clean_val:
         return False
 
-    # 1. Update in-memory environment
+    # The file first: if it cannot be updated, nothing else changes either.
+    update_env_file({env_var: clean_val})
     os.environ[env_var] = clean_val
-
-    # 2. Save in macOS Keychain if available
-    in_keychain = keychain.put(env_var, clean_val)
-
-    # 3. Save to local .env
-    env_data = read_env_file()
-    env_data[env_var] = clean_val
-    write_env_file(env_data)
-    return in_keychain
+    return keychain.put(env_var, clean_val)
 
 
 def delete_key(env_var: str, alt_env_vars: list[str] | None = None) -> None:
     """Removes key from Keychain, .env and os.environ."""
     candidates = [env_var] + (alt_env_vars or [])
-    env_data = read_env_file()
-
+    update_env_file({var: None for var in candidates})
     for var in candidates:
         os.environ.pop(var, None)
         keychain.delete(var)
-        env_data.pop(var, None)
-
-    write_env_file(env_data)

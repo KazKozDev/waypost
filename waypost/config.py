@@ -4,7 +4,15 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def read_env(env_file: str | Path) -> dict[str, str]:
+    """An env file's variables. Values may be quoted and may be followed by
+    a comment; "$" is an ordinary character."""
+    values = dotenv_values(env_file, interpolate=False, encoding="utf-8")
+    return {k: v for k, v in values.items() if v is not None}
 
 
 def load_env(env_file: str | Path = ".env") -> None:
@@ -15,17 +23,8 @@ def load_env(env_file: str | Path = ".env") -> None:
     visible to the server. Existing environment variables are not
     overwritten.
     """
-    p = Path(env_file)
-    if not p.exists():
-        return
-    for line in p.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        k, v = k.strip(), v.strip()
-        if k and k not in os.environ:
-            os.environ[k] = v
+    for k, v in read_env(env_file).items():
+        os.environ.setdefault(k, v)
 
 
 class Settings(BaseSettings):
@@ -147,13 +146,11 @@ class Settings(BaseSettings):
     enable_verifier: bool = True
 
     # Adaptive quota threshold (Phase K): dynamic local vs cloud threshold based on remaining quota
-    enable_adaptive_threshold: bool = True
 
     # Ensemble & Self-Consistency (Phase L):
     enable_ensemble: bool = True
     self_consistency_samples: int = 3
     fanout_timeout_ms: int = 4000
-    ensemble_risk_threshold: float = 0.70
 
     # Auto-discovery of free models at startup (control plane).
     enable_discovery: bool = True

@@ -339,19 +339,6 @@ class DebateRuling(StrictModel):
     why: str = Field(min_length=1)
 
 
-class Verification(StrictModel):
-    """An independent agent's check of a result against outside evidence."""
-    verified: bool
-    problems: list[str] = Field(default_factory=list)
-    evidence: str = ""
-
-
-class QuorumVote(StrictModel):
-    """An independent check of two conflicting results: which is right."""
-    winner: str
-    why: str = Field(min_length=1)
-
-
 class Assignment(StrictModel):
     request: str
     role: str

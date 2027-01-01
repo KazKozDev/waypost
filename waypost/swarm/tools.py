@@ -22,9 +22,13 @@ import sys
 import tempfile
 import threading
 import time
+from typing import TYPE_CHECKING
 import xml.etree.ElementTree as ET
 
 from .evidence import file_hashes
+
+if TYPE_CHECKING:
+    import httpx
 
 
 # What run_artifact runs before the files. A failing test is a failing run:

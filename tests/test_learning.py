@@ -13,7 +13,6 @@ import pytest
 from waypost.bandit import Bandit
 from waypost.feedback import (
     FeedbackCollector,
-    Signal,
     looks_like_correction,
     messages_hash,
 )

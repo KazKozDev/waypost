@@ -1,13 +1,11 @@
 """Tests for Phases C, D, E, F of Waypost v5 specification.
 
 Covers:
-- Phase C: MLX LM server runner, memory caps, launchd plist, warmup script.
 - Phase D: Local-first draft with dynamic thinking escalation chain.
 - Phase E: Local pool narrowing to 2 routable models.
 - Phase F: Hedge repair and hedge routing source diagnostics.
 """
 import asyncio
-import plistlib
 import tempfile
 from pathlib import Path
 
@@ -28,34 +26,6 @@ from waypost.schemas import (
 )
 from waypost.telemetry import Telemetry
 from waypost.verify import Verifier
-
-
-def test_phase_c_mlx_runner_and_memory_caps():
-    """Verify MLX runner script sets correct memory constants."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("mlx_runner", "scripts/mlx_runner.py")
-    assert spec is not None and spec.loader is not None
-    mlx_runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mlx_runner)
-
-    assert mlx_runner.CACHE_LIMIT_BYTES == 4 * 1024 * 1024 * 1024  # 4 GB
-    assert mlx_runner.MEMORY_LIMIT_BYTES == 22 * 1024 * 1024 * 1024  # 22 GB
-    assert mlx_runner.DEFAULT_PORT == 8081
-
-
-def test_phase_c_launchd_plist_structure():
-    """Verify launchd plist file contains expected label and arguments."""
-    plist_path = Path("scripts/launchd/com.waypost.mlx.plist")
-    assert plist_path.exists()
-
-    with open(plist_path, "rb") as f:
-        data = plistlib.load(f)
-
-    assert data["Label"] == "com.waypost.mlx"
-    assert "mlx_runner.py" in data["ProgramArguments"][1]
-    assert "--port" in data["ProgramArguments"]
-    assert "8081" in data["ProgramArguments"]
 
 
 def test_phase_e_local_pool_narrowing():

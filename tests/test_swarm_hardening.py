@@ -1,6 +1,5 @@
 """Regression cases from the architecture review; no live model or web calls."""
 import json
-from pathlib import Path
 
 import httpx
 import pytest
