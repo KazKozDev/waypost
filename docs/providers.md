@@ -15,6 +15,10 @@ correct them at run time.
 | Gemini | `GEMINI_API_KEY` | aistudio.google.com/app/apikey | 10 RPM, 250 RPD |
 | Zhipu GLM | `ZHIPU_API_KEY` | open.bigmodel.cn | 10 RPM, 200 RPD |
 | Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` | dash.cloudflare.com/profile/api-tokens | 300 RPM |
+| Requesty | `REQUESTY_API_KEY` | app.requesty.ai/api-keys | 20 RPM, 200 RPD |
+| Cohere (trial key) | `COHERE_API_KEY` | dashboard.cohere.com/api-keys | 20 RPM, 8 RPD a model, to stay within 1,000 a month |
+| AMD Token Factory | `AMD_TOKEN_FACTORY_API_KEY` | developer.amd.com.cn/login | 20 RPM |
+| FreeInference | `FREEINFERENCE_API_KEY` | freeinference.org | 10 RPM, a guess: none is published |
 | OVHcloud | none | | 2 RPM |
 | Kilo Code | none | | 3 RPM |
 
@@ -89,6 +93,11 @@ waypost models          # only what the router is allowed to use
 waypost models --all    # paid too, with a reference to the verdict source
 curl localhost:8080/v1/pricing   # a full breakdown: who, what, and how proven
 ```
+
+**Providers that cannot charge.** `keyless: true` (no account) and
+`never_bills: true` (prices only count against a free daily quota) tell
+Waypost to ignore prices and costs those providers report. Requesty and
+Cohere do not have it: they can bill, so the checks above apply.
 
 ## Keys in CI
 

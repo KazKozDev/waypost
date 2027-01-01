@@ -40,6 +40,10 @@ KEYS = [
     ("NVIDIA_API_KEY", "build.nvidia.com/settings/api-keys"),
     ("MISTRAL_API_KEY", "console.mistral.ai/api-keys"),
     ("GEMINI_API_KEY", "aistudio.google.com/app/apikey"),
+    ("REQUESTY_API_KEY", "app.requesty.ai/api-keys"),
+    ("COHERE_API_KEY", "dashboard.cohere.com/api-keys"),
+    ("AMD_TOKEN_FACTORY_API_KEY", "developer.amd.com.cn/login"),
+    ("FREEINFERENCE_API_KEY", "freeinference.org"),
 ]
 
 ENV_PATH = Path(".env")

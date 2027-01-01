@@ -34,7 +34,7 @@ _FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("minimax", ("minimax",)),
     ("kimi", ("kimi", "moonshot")),
     ("yi", ("yi-", "01-ai")),
-    ("command", ("command-r", "cohere", "aya")),
+    ("command", ("command-r", "command-a", "cohere", "aya")),
     ("claude", ("claude",)),
     ("grok", ("grok", "xai")),
     ("openai", ("gpt-", "gpt3", "gpt4", "gpt5", "o1-", "o3-", "o4-", "oss")),

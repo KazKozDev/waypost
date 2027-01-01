@@ -63,7 +63,7 @@ Streaming, tool calls and `/v1/responses` go through the same routing. Waypost a
 
 Each key you add is one more quota. A second key of the same provider, such as `GROQ_API_KEY_2`, is tried before the model changes.
 
-| Provider | Key | Limits in the manifest |
+| Provider | Key | Free limits |
 |---|---|---|
 | OpenRouter | `OPENROUTER_API_KEY` | 20 a minute, 50 a day |
 | Groq | `GROQ_API_KEY` | 30 a minute, 1,000 a day |
@@ -72,6 +72,10 @@ Each key you add is one more quota. A second key of the same provider, such as `
 | Gemini | `GEMINI_API_KEY` | 10 a minute, 250 a day |
 | Zhipu GLM | `ZHIPU_API_KEY` | 10 a minute, 200 a day |
 | Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | 300 a minute |
+| Requesty | `REQUESTY_API_KEY` | 200 a day |
+| Cohere trial, non-commercial use only | `COHERE_API_KEY` | 1,000 a month |
+| AMD Token Factory, China site | `AMD_TOKEN_FACTORY_API_KEY` | 20 a minute and a daily allowance |
+| FreeInference, Harvard; prompts are logged for research | `FREEINFERENCE_API_KEY` | a daily quota that varies |
 | OVHcloud | none | 2 a minute |
 | Kilo Code | none | 3 a minute |
 
@@ -128,7 +132,6 @@ Models and their limits live in [`config/providers.yaml`](config/providers.yaml)
 
 - One user, one machine. Running several copies needs Redis, see the [reference](docs/reference.md#more-than-one-replica).
 - Windows is untested. The menu-bar app needs a Mac with Apple silicon and macOS 14.
-- Kilo reports a small cost even for its free route, so Waypost stops using it after its first answer.
 - With the default settings, models found while the server runs are not added to the pool: the reload is refused because of the paid Ollama cloud entries.
 - Task and language rules are tuned for English and Russian.
 
