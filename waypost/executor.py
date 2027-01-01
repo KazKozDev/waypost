@@ -383,6 +383,8 @@ class Executor:
 
     def _check_billed(self, o: Offering, body: dict[str, Any]) -> None:
         """The last line of wallet defense."""
+        if o.unbillable:
+            return
         cost = pricing.billed_cost(body)
         if cost is None or cost <= 0:
             return
@@ -422,7 +424,7 @@ class Executor:
             if measured and usage.get("total_tokens") is not None
             else split_total
         )
-        billed = pricing.billed_cost(body)
+        billed = 0.0 if o.unbillable else pricing.billed_cost(body)
         # The bill when the provider sent one; else tokens × list price
         # (Groq and Meta send no bill) — None only when no price is known.
         actual_cost = (

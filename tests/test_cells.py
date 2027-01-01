@@ -49,6 +49,8 @@ class Backend:
 
 
 def test_code_splits_the_goal_into_one_subtask_per_publisher(tmp_path, monkeypatch):
+    from waypost.swarm.tools import WorkspaceTools
+
     # The ECB's horizon is counted from the current year; the task names 2026.
     class In2026(datetime):
         @classmethod
@@ -56,6 +58,9 @@ def test_code_splits_the_goal_into_one_subtask_per_publisher(tmp_path, monkeypat
             return cls(2026, 11, 19, tzinfo=tz)
 
     monkeypatch.setattr("waypost.swarm.stigmergy.datetime", In2026)
+    # The publishers' sites are not part of this test: no search results.
+    monkeypatch.setattr(WorkspaceTools, "_web_search",
+                        lambda self, query, window=None: json.dumps({"results": []}))
     backend = Backend({"cell-planner": {"other_publishers": []}})
     engine = SwarmEngine(tmp_path / "run", SwarmConfig(engine="swarm", max_calls=1), backend_factory=backend.factory)
     engine.run(TASK)

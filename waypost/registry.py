@@ -75,6 +75,9 @@ class Offering:
     # The manifest states that the provider serves this without a key or an
     # account, so a price in its catalogue cannot be charged to anyone.
     keyless: bool = False
+    # The manifest states that the provider never charges: the prices it
+    # quotes only count against a free daily quota.
+    never_bills: bool = False
     plan_free: bool | None = None
 
     # Limits. None = unlimited (a local model).
@@ -162,6 +165,11 @@ class Offering:
     # (a flat subscription's light model); other paid models wait behind
     # every free candidate unless the task is hard.
     spend_first: bool = False
+
+    @property
+    def unbillable(self) -> bool:
+        """Nobody can be charged, so a quoted price or cost means nothing."""
+        return self.free and (self.never_bills or (self.keyless and not self.api_key_env))
 
     def billing(self) -> str:
         if self.is_local:
@@ -372,6 +380,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         free_detail=verdict.detail,
         list_prices=provider.get("list_prices", False),
         keyless=provider.get("keyless", False),
+        never_bills=provider.get("never_bills", False),
         limit_rpm=limits.get("rpm"),
         limit_rpd=limits.get("rpd"),
         limit_tpm=limits.get("tpm"),

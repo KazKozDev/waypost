@@ -404,6 +404,164 @@ providers:
         quality_score: 0.7
         ttft_p50_ms: 1500
 
+  # ------------------------------------------------------------- Requesty
+  # Checked 2027-01-01 on requesty.ai: 200 requests a day per account over
+  # the zero-priced models. Past that the same key is pay-as-you-go, so a
+  # price in /models or a cost in an answer must still demote a model.
+  # Only Gemma is marked as not used for training; the policy is per provider.
+  # Tried 2027-01-01 with a free-plan key: text, a tool call and JSON mode
+  # work on all three. The account gets one request at a time over all
+  # models; a second one is a 429, and the ladder moves on.
+  - name: requesty
+    base_url: https://router.requesty.ai/v1
+    api_key_env: REQUESTY_API_KEY
+    trains_on_data: true
+    free: true
+    discover: false
+    limits: { rpm: 20, rpd: 200 }
+    concurrency: 1
+    models:
+      - id: nvidia/nemotron-3-ultra-550b-a55b
+        tier: L
+        ctx_window: 1048576
+        max_output: 65536
+        caps: [tools, json, stream]
+        quality_score: 0.84
+        ttft_p50_ms: 2000
+      - id: google/gemma-4-31b-it
+        tier: M
+        ctx_window: 262144
+        max_output: 8192
+        caps: [tools, json, vision, stream]
+        quality_score: 0.76
+        ttft_p50_ms: 1500
+      - id: nvidia/nemotron-3.5-lightning-30b-a3b
+        tier: M
+        ctx_window: 1048576
+        max_output: 65536
+        caps: [tools, json, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 1000
+
+  # --------------------------------------------------------------- Cohere
+  # A trial key: evaluation only, no production or commercial use. 20 RPM a
+  # model and 1,000 calls a month over all of them (docs.cohere.com, checked
+  # 2027-01-01). Limits here are per model and per day: 4 models x 8 x 31
+  # days stays within the month.
+  - name: cohere
+    base_url: https://api.cohere.ai/compatibility/v1
+    api_key_env: COHERE_API_KEY
+    trains_on_data: true
+    free: true
+    discover: false
+    limits: { rpm: 20, rpd: 8 }
+    models:
+      - id: command-a-plus-05-2026
+        tier: L
+        ctx_window: 128000       # not stated on the models page: a safe guess
+        caps: [tools, json, stream]
+        quality_score: 0.80
+        ttft_p50_ms: 1500
+      - id: command-a-reasoning-08-2025
+        tier: L
+        ctx_window: 128000       # as above
+        caps: [tools, json, stream]
+        quality_score: 0.76
+        ttft_p50_ms: 2000
+      - id: command-a-03-2025
+        tier: M
+        ctx_window: 256000
+        caps: [tools, json, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 1000
+      - id: north-mini-code-1-0
+        tier: M
+        ctx_window: 128000       # as above
+        caps: [tools, json, stream]
+        quality_score: 0.70
+        ttft_p50_ms: 1000
+
+  # ---------------------------------------------------- AMD Token Factory
+  # China site, checked 2027-01-01 in its docs. 20 RPM and a daily points
+  # allowance per account; "they aren't money", hence never_bills. AMD says
+  # it does not train on prompts but logs them for two days, so requests
+  # with personal data stay away from it too.
+  - name: amd
+    base_url: https://developer.amd.com.cn/radeon/api/v1
+    api_key_env: AMD_TOKEN_FACTORY_API_KEY
+    trains_on_data: true
+    free: true
+    never_bills: true
+    discover: false
+    limits: { rpm: 20 }
+    models:
+      - id: DeepSeek-V4.1-Flash
+        tier: L
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.84
+        ttft_p50_ms: 1500
+      - id: GLM-5.3-Flash
+        tier: L
+        ctx_window: 262144
+        caps: [tools, json, stream]
+        quality_score: 0.82
+        ttft_p50_ms: 2000
+      - id: Qwen4-35B-A3B
+        tier: M
+        ctx_window: 1048576
+        caps: [tools, json, vision, stream]
+        quality_score: 0.80
+        ttft_p50_ms: 1500
+      - id: Gemma-4-31B-IT
+        tier: M
+        ctx_window: 262144
+        caps: [tools, json, vision, stream]
+        quality_score: 0.76
+        ttft_p50_ms: 1500
+
+  # ------------------------------------------- FreeInference (Harvard SEAS)
+  # Checked 2027-01-01 on doc.freeinference.org: "does not charge you", the
+  # prices in /models only count against a daily quota that varies by account.
+  # Prompts are logged for research and may be published anonymized.
+  - name: freeinference
+    base_url: https://freeinference.org/v1
+    api_key_env: FREEINFERENCE_API_KEY
+    trains_on_data: true
+    free: true
+    never_bills: true
+    discover: false
+    limits: { rpm: 10 }          # not published: a cautious guess
+    models:
+      - id: glm-5.3-flash
+        tier: L
+        ctx_window: 1000000
+        max_output: 131072
+        caps: [tools, json, vision, stream]
+        quality_score: 0.82
+        ttft_p50_ms: 2000
+      - id: deepseek-v4-flash
+        tier: L
+        ctx_window: 1000000
+        max_output: 65536
+        caps: [tools, json, stream]
+        quality_score: 0.80
+        ttft_p50_ms: 1500
+      - id: qwen4-35b-a3b
+        tier: M
+        ctx_window: 1048576
+        max_output: 32768
+        caps: [tools, json, vision, stream]
+        quality_score: 0.80
+        ttft_p50_ms: 1500
+      - id: qwen3.6-35b
+        tier: M
+        ctx_window: 262144
+        max_output: 8192
+        caps: [tools, json, vision, stream]
+        quality_score: 0.72
+        ttft_p50_ms: 1000
+
   # ------------------------------------------------- Cloudflare Workers AI
   # Checked 2026-11-18 on developers.cloudflare.com: OpenAI-compatible at
   # /client/v4/accounts/<account id>/ai/v1, a bearer API token; 300 RPM for

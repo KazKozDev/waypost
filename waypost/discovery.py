@@ -325,8 +325,8 @@ def _recheck_prices(
         m = by_id.get(o.model_id)
         if m is None:
             continue
-        if o.free and o.keyless and not o.api_key_env:
-            continue  # no key, no account: no one to bill
+        if o.unbillable:
+            continue
         o.set_prices(pricing.parse_prices(m))
         verdict = pricing.classify(o.model_id, api_model=m, declared=o.free)
         if verdict.is_free == o.free:
