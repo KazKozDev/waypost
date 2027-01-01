@@ -409,6 +409,9 @@ providers:
   # the zero-priced models. Past that the same key is pay-as-you-go, so a
   # price in /models or a cost in an answer must still demote a model.
   # Only Gemma is marked as not used for training; the policy is per provider.
+  # Tried 2027-01-01 with a free-plan key: text, a tool call and JSON mode
+  # work on all three. The account gets one request at a time over all
+  # models; a second one is a 429, and the ladder moves on.
   - name: requesty
     base_url: https://router.requesty.ai/v1
     api_key_env: REQUESTY_API_KEY
@@ -416,6 +419,7 @@ providers:
     free: true
     discover: false
     limits: { rpm: 20, rpd: 200 }
+    concurrency: 1
     models:
       - id: nvidia/nemotron-3-ultra-550b-a55b
         tier: L

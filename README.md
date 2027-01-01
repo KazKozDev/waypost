@@ -72,7 +72,7 @@ Each key you add is one more quota. A second key of the same provider, such as `
 | Gemini | `GEMINI_API_KEY` | 10 a minute, 250 a day |
 | Zhipu GLM | `ZHIPU_API_KEY` | 10 a minute, 200 a day |
 | Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | 300 a minute |
-| Requesty | `REQUESTY_API_KEY` | 200 a day |
+| Requesty | `REQUESTY_API_KEY` | 200 a day, one at a time |
 | Cohere trial, non-commercial use only | `COHERE_API_KEY` | 1,000 a month |
 | AMD Token Factory, China site | `AMD_TOKEN_FACTORY_API_KEY` | 20 a minute and a daily allowance |
 | FreeInference, Harvard; prompts are logged for research | `FREEINFERENCE_API_KEY` | a daily quota that varies |
