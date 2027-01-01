@@ -1,6 +1,7 @@
 """The cell path (docs/swarm-target-architecture.md): a request for values from
 known publishers is typed, checked for feasibility and decomposed by code."""
 import json
+from datetime import datetime
 
 from waypost.swarm import SwarmConfig, SwarmEngine, spec
 
@@ -47,7 +48,14 @@ class Backend:
         return Answer(json.dumps(value), "llama", "prov/llama")
 
 
-def test_code_splits_the_goal_into_one_subtask_per_publisher(tmp_path):
+def test_code_splits_the_goal_into_one_subtask_per_publisher(tmp_path, monkeypatch):
+    # The ECB's horizon is counted from the current year; the task names 2026.
+    class In2026(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 19, tzinfo=tz)
+
+    monkeypatch.setattr("waypost.swarm.stigmergy.datetime", In2026)
     backend = Backend({"cell-planner": {"other_publishers": []}})
     engine = SwarmEngine(tmp_path / "run", SwarmConfig(engine="swarm", max_calls=1), backend_factory=backend.factory)
     engine.run(TASK)
