@@ -28,6 +28,14 @@ from .schemas import Capability, Tier
 log = logging.getLogger("waypost.registry")
 
 
+def local_models_allowed() -> bool:
+    """ROUTER_ENABLE_LOCAL_MODELS=false keeps the router off every engine on
+    this machine: none is polled, none is sent a request, whether it came
+    from the manifest or from discovery."""
+    value = os.environ.get("ROUTER_ENABLE_LOCAL_MODELS", "true")
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
 @dataclass
 class Offering:
     """One registry row: a specific model at a specific provider."""
@@ -275,7 +283,7 @@ class Offering:
         # in the registry so the control plane can re-check them.
         if self.lifecycle in ("candidate", "quarantine"):
             return False
-        if self.is_local and not self.runtime_available:
+        if self.is_local and not (self.runtime_available and local_models_allowed()):
             return False
         if _ENV_REF.search(self.base_url):
             return False  # its URL needs a value that is not set

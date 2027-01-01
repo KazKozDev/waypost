@@ -9,6 +9,7 @@ import uuid
 import httpx
 
 from ..families import model_family
+from ..registry import local_models_allowed
 from .models import SwarmConfig
 from .native import call_to_action, text_to_action
 from .store import RunStore
@@ -371,9 +372,16 @@ class SwarmsBackend:
 
     def decider(self) -> str | None:
         """The family of the configured decision model, or None: none set, or
-        a cloud one under strict privacy (the document would leave the machine)."""
+        a cloud one under strict privacy (the document would leave the machine),
+        or a local one with local models switched off."""
         model = self.config.decision_model
-        if not model or (self.config.privacy == "strict" and "cloud" in model.lower()):
+        if not model:
+            return None
+        if "cloud" in model.lower():
+            allowed = self.config.privacy != "strict"
+        else:
+            allowed = local_models_allowed()
+        if not allowed:
             return None
         return model_family(model)
 

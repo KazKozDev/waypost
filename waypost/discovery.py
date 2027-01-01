@@ -27,7 +27,7 @@ import httpx
 
 from . import pricing
 from .providers.openai_compat import OpenAICompatAdapter, ProviderError
-from .registry import Offering, Registry, is_cloud_ollama_model
+from .registry import Offering, Registry, is_cloud_ollama_model, local_models_allowed
 from .schemas import Capability, Tier
 
 log = logging.getLogger("waypost.discovery")
@@ -465,6 +465,8 @@ async def discover_local_backends(
     adapter: OpenAICompatAdapter, registry: Registry
 ) -> list[dict[str, Any]]:
     """Auto-detect and discover models from running local engines (Ollama, LM Studio, llama.cpp, MLX)."""
+    if not local_models_allowed():
+        return []
     endpoints: dict[str, tuple[str, str]] = {}
     for o in registry.all():
         if o.is_local:
