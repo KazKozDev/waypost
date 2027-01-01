@@ -21,7 +21,7 @@ from waypost.providers.openai_compat import OpenAICompatAdapter
 from waypost.ratelimit import RateGovernor
 from waypost.registry import Offering, Registry
 from waypost.router import Router, _diversify, Candidate
-from waypost.schemas import Capability, ChatMessage, ChatRequest, RouterMeta
+from waypost.schemas import Capability, ChatMessage, ChatRequest, RouterMeta, Tier
 from waypost.telemetry import Telemetry
 
 CAPS = {Capability.STREAM, Capability.JSON}
@@ -598,3 +598,231 @@ def test_a_busy_one_slot_local_model_does_not_collect_a_queue(tmp_path):
     # Still on the ladder: it remains the last rung when the cloud fails.
     assert local.key in [c.offering.key for c in router.plan(req, classify_l0(req))]
     assert queued_ahead(cloud_model, {cloud_model.key: 5}) == 0  # no hard limit, no queue
+
+
+def test_moa_matches_question_and_filters_the_pool(db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from waypost.server import app
+    from waypost.policy import Policy
+
+    pool = [
+        Offering("one", "qwen-1", "http://one", quality_score=.9),
+        Offering("two", "qwen-2", "http://two", quality_score=.89),
+        Offering("three", "mistral", "http://three", quality_score=.85),
+        Offering("four", "vendor/mistral:free", "http://four", quality_score=.8),
+        Offering("five", "paid", "http://five", free=False),
+        Offering("six", "tiny", "http://six", ctx_window=1),
+    ]
+    for offering in pool:
+        offering.caps = CAPS
+    ledger = Ledger(db)
+    for offering in pool:
+        ledger.register(offering)
+    router = Router(Registry(pool), ledger, CircuitBreaker(), stochastic=False)
+    monkeypatch.setattr(app.state, "router", router, raising=False)
+    monkeypatch.setattr(app.state, "policy", Policy(), raising=False)
+    client = TestClient(app)
+    question = {"messages": [{"role": "user", "content": "Write a Python function to sort a list"}]}
+    result = client.post("/v1/moa/plan?count=2", json=question)
+    assert result.status_code == 200, result.text
+    plan = result.json()
+    assert plan["task"] == "code"
+    assert plan["authors"] == ["one/qwen-1", "three/mistral"]
+    assert plan["editor"] is None
+    assert "reserves" not in plan
+    assert len(client.post("/v1/moa/plan?count=6", json=question).json()["authors"]) == 3
+    assert client.post("/v1/moa/plan", json={**question, "privacy": "strict"}).status_code == 503
+
+
+def test_monthly_refusal_applies_to_same_account_only(db):
+    from waypost.providers.openai_compat import classify_error
+
+    one = Offering("cloud", "one", "http://cloud", limit_rpd=100)
+    two = Offering("cloud", "two", "http://cloud", limit_rpd=100)
+    other = Offering("other", "other", "http://other", limit_rpd=100)
+    router, executor, ledger, *_ = build(None, [one, two, other], db)
+    executor.registry = router.registry
+    error = classify_error(429, "you have reached your monthly usage limit")
+    assert error.retry_after_s >= 3600
+    executor._refused(one, error, 0)
+    assert not ledger.can_afford(two, 1)
+    assert ledger.can_afford(other, 1)
+
+
+def test_moa_layer_replans_after_provider_400_and_avoids_busy_peers(db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from waypost.server import app
+    from waypost.policy import Policy
+    import json
+
+    calls = []
+    pool = [Offering(name, name, f"http://{name}/v1", caps=CAPS, quality_score=score)
+            for name, score in (("first", .99), ("peer", .95), ("stale", .9), ("fresh", .85))]
+
+    async def upstream(request):
+        name = request.url.host
+        calls.append(name)
+        if name == "first":
+            await asyncio.sleep(.01)
+            # This candidate disappeared after the first plan was made.
+            ledger.penalize(pool[2], 3600)
+            return httpx.Response(400, json={"error": {"message": "provider rejected input"}})
+        if name == "peer":
+            await asyncio.sleep(.03)
+        return httpx.Response(200, content=b'data: {"choices":[{"delta":{"content":"draft"}}]}\n\ndata: [DONE]\n\n')
+
+    router, executor, ledger, *_ = build(upstream, pool, db)
+    router.stochastic = False
+    for name, value in (("router", router), ("executor", executor), ("policy", Policy())):
+        monkeypatch.setattr(app.state, name, value, raising=False)
+    question = {"messages": [{"role": "user", "content": "Improve these three drafts"}]}
+    client = TestClient(app)
+    response = client.post("/v1/moa/layer?count=2", json=question)
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    # The adapter retries a 400 once without the optional stream_options.
+    assert calls == ["first", "peer", "first", "fresh"]
+    assert {e["model"] for e in events if e.get("text")} == {"peer/peer", "fresh/fresh"}
+    assert [(e["slot"], e["model"]) for e in events if e.get("failed")] == [(0, "first/first")]
+    assert "provider rejected input" not in response.text
+    assert client.post("/v1/moa/layer?count=2", json={**question, "privacy": "strict"}).status_code == 503
+    assert len(calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_moa_cancel_closes_inflight_drafts():
+    from waypost.moa import run_layer
+
+    started = asyncio.Event()
+    active = set()
+
+    class WaitingExecutor:
+        async def draft(self, req, profile, candidate, meta):
+            active.add(candidate.offering.key)
+            try:
+                if len(active) == 2:
+                    started.set()
+                await asyncio.Event().wait()
+            finally:
+                active.remove(candidate.offering.key)
+
+    req = ChatRequest(messages=[ChatMessage(role="user", content="hello")])
+    candidates = [Candidate(Offering(name, name, "http://mock"), 1, {}) for name in ("a", "b")]
+    layer = run_layer(req, classify_l0(req), WaitingExecutor(), candidates, lambda: candidates)
+    await anext(layer)
+    await anext(layer)
+    await asyncio.wait_for(started.wait(), 1)
+    await layer.aclose()
+    assert not active
+
+
+@pytest.mark.parametrize("bad", ["reasoning", "inline", "empty", "interrupted", "400", "length"])
+def test_moa_aggregator_replaces_unusable_stream(db, monkeypatch, bad):
+    import json
+    from fastapi.testclient import TestClient
+    from waypost.server import app
+    from waypost.policy import Policy
+
+    calls = []
+    pool = [Offering("gpu", "first", "http://gpu/v1", caps=CAPS, tier=Tier.L, ctx_window=65536, quality_score=.99),
+            Offering("alt", "second", "http://alt/v1", caps=CAPS, tier=Tier.L, ctx_window=65536,
+                     max_output=8192, quality_score=.8)]
+    pool[0].max_output_declared = False
+    pool.append(Offering("fast", "medium", "http://fast/v1", tier=Tier.M, caps=CAPS, quality_score=1.0))
+
+    async def upstream(request):
+        calls.append(json.loads(request.content))
+        first = request.url.host == "gpu"
+        if first and bad == "400":
+            return httpx.Response(400, json={"error": "provider rejected input"})
+        delta = {"content": "only final answer"}
+        if first:
+            delta = {"reasoning_content": "hidden"} if bad == "reasoning" else {
+                "content": {"inline": "<think>hidden</think> ", "empty": "  "}.get(bad, "partial")}
+        finish = "length" if first and bad in ("length", "reasoning") else "stop"
+        chunk = {"choices": [{"delta": delta, "finish_reason": finish}],
+                 "usage": {"completion_tokens": 4096, "completion_tokens_details":
+                           {"reasoning_tokens": 4094 if first else 0}}}
+        data = "data: " + json.dumps(chunk) + "\n\n"
+        if first and bad == "interrupted":
+            data += 'data: {"error":"upstream interrupted"}\n\n'
+        return httpx.Response(200, content=data + "data: [DONE]\n\n")
+
+    router, executor, *_ = build(upstream, pool, db)
+    router.stochastic = False
+    for name, value in (("router", router), ("executor", executor), ("policy", Policy())):
+        monkeypatch.setattr(app.state, name, value, raising=False)
+    question = {"messages": [{"role": "user", "content": "Combine drafts A, B, C"}]}
+    response = TestClient(app).post("/v1/moa/aggregate", json=question)
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    assert calls[0]["model"] == "first"
+    assert all(c["model"] != "medium" for c in calls)
+    assert calls[0]["max_tokens"] == 16384
+    assert calls[-1]["max_tokens"] == 8192
+    assert all(call["messages"] == question["messages"] for call in calls)
+    assert [e["model"] for e in events if e.get("failed")] == ["gpu/first"]
+    assert events[-1]["router"]["provider"] == "alt"
+    assert "only final answer" in response.text and "hidden" not in response.text
+    assert response.text.count("[DONE]") == 1
+
+
+def test_moa_aggregator_exhaustion_does_not_publish_reasoning(db, monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    from waypost.server import app
+    from waypost.policy import Policy
+
+    calls = []
+    pool = [Offering("gpu", "only", "http://gpu/v1", caps=CAPS, tier=Tier.L, ctx_window=8192,
+                     max_output=16384, quality_score=.9),
+            Offering("fast", "small", "http://fast/v1", caps=CAPS, tier=Tier.S)]
+
+    async def upstream(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, content=b'data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}\n\ndata: [DONE]\n\n')
+
+    router, executor, *_ = build(upstream, pool, db)
+    for name, value in (("router", router), ("executor", executor), ("policy", Policy())):
+        monkeypatch.setattr(app.state, name, value, raising=False)
+    client = TestClient(app)
+    question = {"messages": [{"role": "user", "content": "Merge three drafts into a single response."}]}
+    response = client.post("/v1/moa/aggregate", json=question)
+    assert 0 < calls[0]["max_tokens"] < 8192
+    assert len(calls) == 1
+    assert "No visible answer" in response.text
+    assert "hidden" not in response.text and "waypost.route" not in response.text
+    assert response.text.endswith("data: [DONE]\n\n")
+    assert client.post("/v1/moa/aggregate", json={**question, "max_tokens": -1}).status_code == 422
+    assert len(calls) == 1
+
+
+def test_moa_editor_requires_l_even_for_pinned_model_and_simple_tasks(db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from waypost.server import app
+    from waypost.policy import Policy
+
+    calls = []
+    pool = [Offering(name, name, f"http://{name}/v1", tier=tier, caps=CAPS, quality_score=quality)
+            for name, tier, quality in (("small", Tier.S, .99), ("medium", Tier.M, .98), ("large", Tier.L, .8))]
+
+    async def upstream(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, content=b'data: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n')
+
+    router, executor, ledger, *_ = build(upstream, pool, db)
+    router.stochastic = False
+    for name, value in (("router", router), ("executor", executor), ("policy", Policy())):
+        monkeypatch.setattr(app.state, name, value, raising=False)
+    client = TestClient(app)
+    question = {"messages": [{"role": "user", "content": "Hi"}], "model": "medium/medium", "tier_hint": "S"}
+    preview = client.post("/v1/moa/plan?count=2", json=question).json()
+    assert preview["editor"] == "large/large"
+    assert "large/large" not in preview["authors"]
+    assert client.post("/v1/moa/aggregate", json=question).status_code == 200
+    assert calls == ["large"]
+    ledger.penalize(pool[2], 3600)
+    response = client.post("/v1/moa/aggregate", json=question)
+    assert response.status_code == 503
+    assert "Tier L" in response.json()["detail"]
+    assert calls == ["large"]

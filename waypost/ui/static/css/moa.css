@@ -1,0 +1,58 @@
+#moa-dialog { width: min(500px, calc(100vw - 24px)); }
+#moa-dialog h3 { margin: 16px 0 6px; }
+#moa-dialog label { display: flex; align-items: center; gap: 10px; padding: 6px 2px; font-size: 13px; overflow-wrap: anywhere; }
+#moa-filter { width: 100%; }
+#moa-authors { max-height: min(220px, 26vh); overflow: auto; margin: 6px 0 12px; }
+#moa-authors label { cursor: pointer; }
+#moa-authors label:hover { background: #343437; }
+#moa-authors input { flex: none; accent-color: var(--champagne); }
+#moa-dialog select { min-width: 0; margin-left: auto; color-scheme: dark; }
+#moa-count, #moa-apply { color: var(--champagne); }
+#moa-size { margin-left: auto; width: 90px; color-scheme: dark; }
+
+[data-moa] .hero p { margin: 8px 20px 0; color: var(--ash); font-size: 13px; line-height: 18px; }
+[data-moa].is-start .chat-dock { padding-top: 20px; }
+[data-moa].is-start textarea { min-height: 78px; }
+[data-moa].is-start { overflow-y: auto; justify-content: safe center; }
+#moa-flow { display: none; }
+.is-start #moa-flow { display: grid; justify-items: center; gap: 7px; color: var(--ash); font-size: 12px; line-height: 16px; margin-bottom: 20px; }
+#moa-flow svg { max-width: 90%; height: 38px; overflow: visible; }
+#moa-flow path { stroke: var(--champagne); stroke-opacity: .31; fill: none; stroke-dasharray: 140; animation: connect .65s ease-out; }
+#moa-flow circle { fill: var(--champagne); }
+#moa-flow circle:last-child { stroke: #ddcdb92b; stroke-width: 8; }
+@keyframes connect { from { stroke-dashoffset: 140; } }
+#moa-dialog[open] { animation: enter-moa var(--motion); }
+@keyframes enter-moa { from { opacity: 0; transform: translateY(6px); } }
+#moa-dialog > label:first-of-type { margin-top: 14px; }
+#moa-dialog > label { border-bottom: 1px solid var(--seam-strong); padding: 9px 0; }
+#moa-dialog #moa-apply { color: var(--on-champagne); background: var(--champagne); }
+#moa-count { margin-top: 16px; }
+.moa-journal { margin-bottom: 22px; font-size: 13px; line-height: 19px; }
+.moa-journal section { position: relative; padding: 0 0 18px 26px; }
+.moa-journal section:last-child { padding-bottom: 0; }
+.moa-journal section:not(:last-child)::before { content: ''; position: absolute; top: 16px; bottom: -7px; left: 5px; width: 1px; background: var(--seam-strong); }
+.moa-journal h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; color: var(--ash); font-size: 13px; font-weight: 400; margin-bottom: 6px; }
+.moa-journal h3 span { color: var(--champagne); font-weight: 500; font-size: 15px; }
+.moa-journal h3::before { content: ''; position: absolute; left: 1px; top: 7px; width: 7px; height: 7px; border: 1px solid var(--ash); border-radius: 50%; }
+.moa-journal section:has(.ready) h3::before { background: var(--ready); border-color: var(--ready); }
+.moa-journal section:has(.writing, .selecting) h3::before { background: var(--champagne); border-color: var(--champagne); box-shadow: 0 0 0 4px #ddcdb919; }
+.moa-row { border-top: 1px solid var(--seam); }
+.moa-row:not(details), .moa-row summary { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.moa-row summary { list-style: none; cursor: pointer; }
+.moa-row summary::-webkit-details-marker { display: none; }
+.moa-row .dot { width: 6px; height: 6px; background: var(--seam-strong); }
+.moa-row .moa-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.moa-row small, .moa-status { color: var(--ash); font-size: 12px; }
+.moa-status { margin-left: auto; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.moa-row.ready .dot { background: var(--ready); }
+.moa-row.failed .dot { background: var(--error); }
+.moa-row.failed .moa-status { color: var(--error); }
+.moa-row.writing .dot, .moa-row.selecting .dot { background: var(--champagne); animation: pulse 1.25s infinite; }
+.moa-row.waiting, .moa-row.skipped { color: var(--ash); }
+.moa-row summary:hover .moa-name { color: var(--champagne); }
+.moa-row .icon { transition: transform var(--motion); }
+.moa-row[open] .icon { transform: rotate(180deg); }
+.moa-draft { max-height: 40vh; overflow: auto; overflow-wrap: anywhere; padding: 8px 16px 16px; color: #cfcdca; animation: enter-moa var(--motion); }
+@media (max-width: 580px) { .moa-row small { display: none; } .moa-journal section { padding-left: 18px; } }
+@media (max-height: 620px) { [data-moa] .hero img { height: 64px; width: 64px; } [data-moa].is-start textarea { min-height: 50px; } .is-start #moa-flow { margin-bottom: 10px; } }
+.retry-editor { margin-top: 12px; }

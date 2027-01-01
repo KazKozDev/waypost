@@ -1,14 +1,15 @@
-<div class="chat is-start" id="chat">
+<div class="chat is-start" id="chat"{variant}>
   <div class="chat-bar"><button class="quiet" id="new-chat" type="button" title="New chat (⌘K)"><svg class="icon small"><use href="#i-plus"/></svg><span>New chat</span></button></div>
   <section class="chat-scroll" id="messages-container" aria-label="Conversation"><div class="messages" id="messages-list"></div></section>
-  <div class="hero" id="hero"><img src="/static/img/face.png" alt="" draggable="false"><h1>What can I help with?</h1></div>
+  <div class="hero" id="hero"><img src="/static/img/face.png" alt="" draggable="false"><h1>{heading}</h1>{subtitle}</div>
   <div class="chat-dock" id="dock">
-    <div class="composer">
+    {flow}<div class="composer">
       <div class="attachments" id="attachments-tray" hidden></div>
-      <textarea id="chat-input" rows="1" placeholder="Message Waypost…" aria-label="Message" autofocus></textarea>
+      <textarea id="chat-input" rows="1" placeholder="{placeholder}" aria-label="Message" autofocus></textarea>
       <div class="composer-bar">
         <button class="knob flat" type="button" data-menu="add-menu" aria-label="Add files or search" title="Add files or search" aria-haspopup="true" aria-expanded="false"><svg class="icon"><use href="#i-plus"/></svg></button>
-        <button class="quiet" id="mode-button" type="button" data-menu="mode-menu" aria-haspopup="true" aria-expanded="false" title="How the router chooses"><span id="mode-label">Auto</span><svg class="icon small"><use href="#i-down"/></svg></button>
+        {settings}
+        <button class="quiet" id="mode-button"{hidden} type="button" data-menu="mode-menu" aria-haspopup="true" aria-expanded="false" title="How the router chooses"><span id="mode-label">Auto</span><svg class="icon small"><use href="#i-down"/></svg></button>
         <button class="quiet" id="search-chip" type="button" title="Turn web search off" hidden><svg class="icon small"><use href="#i-search"/></svg><span>Search</span><svg class="icon small"><use href="#i-close"/></svg></button>
         <button class="send" id="btn-send" type="button" title="Send (Enter)" aria-label="Send"><svg class="icon"><use href="#i-up"/></svg></button>
       </div>
@@ -36,9 +37,13 @@
   <h2 id="moa-title">MoA · Mixture of Agents</h2>
   <p>Independent drafts → shared revisions → one final answer</p>
   <p>Each selected model receives the conversation and attachments. Later layers and the aggregator also receive the previous drafts. Cloud models may incur charges.</p>
-  <h3>Authors</h3>
-  <input class="input" type="search" id="moa-filter" aria-label="Filter authors" placeholder="Find a model">
+  <label>Model selection<select id="moa-selection" class="input"><option value="auto">Auto · match the task</option><option value="manual">Manual</option></select></label>
+  <label id="moa-size-row">Models per layer<input id="moa-size" type="number" class="input" min="2" step="1" value="3" required></label>
+  <div id="moa-manual" hidden>
+  <h3>Models</h3>
+  <input class="input" type="search" id="moa-filter" aria-label="Filter models" placeholder="Find a model">
   <div id="moa-authors"></div>
+  </div>
   <label>Layers<select id="moa-layers" class="input"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select></label>
   <label>Aggregator<select id="moa-editor" class="input"></select></label>
   <p id="moa-count" aria-live="polite"></p>

@@ -88,7 +88,10 @@ class RequestView:
 
 
 def build_request_view(req: ChatRequest) -> RequestView:
-    user_indices = [i for i, m in enumerate(req.messages) if m.role == "user"]
+    # MoA inserts a reference block immediately before the original question.
+    # A follow-up still refers to the previous human turn.
+    user_indices = [i for i, m in enumerate(req.messages)
+                    if m.role == "user" and m.name != "context_moa_drafts"]
     index = user_indices[-1] if user_indices else len(req.messages) - 1
     latest = message_text(req.messages[index]) if index >= 0 else ""
     continuation = bool(FOLLOWUP_RE.search(bounded(latest, 2300))) and len(user_indices) > 1

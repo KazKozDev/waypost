@@ -8,29 +8,23 @@ const MODES = {
   fast: {label: 'Fast', note: 'Small, quick models', fields: {tier_hint: 'S'}},
   smart: {label: 'Smart', note: 'Large models, thinking on', fields: {tier_hint: 'L', thinking_mode: true}},
   local: {label: 'Local only', note: 'Never leaves this Mac', fields: {profile: 'privacy_only'}},
-  moa: {label: 'MoA', note: 'Choose authors, layers and aggregator', fields: {}},
   private: {label: 'Private', note: 'No providers that train on data', fields: {privacy: 'strict'}},
 };
 const MODE_KEY = 'waypost.chat.mode', SEARCH_KEY = 'waypost.chat.search';
 const savedMode = store.get(MODE_KEY);
-let mode = savedMode !== 'moa' && Object.hasOwn(MODES, savedMode) ? savedMode : 'auto';
-// A multi-call mode requires an explicit selection on each page load.
-let moa = null;
-export const moaPlan = () => mode === 'moa' ? moa : null;
+let mode = Object.hasOwn(MODES, savedMode) ? savedMode : 'auto';
+const settings = $('moa-settings');
+let moa = settings ? {count: 3, layers: 2, editor: 'auto'} : null;
+export const moaPlan = () => moa;
 let model = 'auto', models = [];
 let searchWanted = store.get(SEARCH_KEY) === '1', searchStatus = null;
 
-export const requestFields = () => ({model, ...MODES[mode].fields});
+export const requestFields = () => moa ? {model: 'auto'} : {model, ...MODES[mode].fields};
 
 // ---- mode and model ----
 function drawMode() {
   $('mode-label').textContent = model === 'auto' ? MODES[mode].label : (mode === 'auto' ? '' : MODES[mode].label + ' · ') + model;
   $('mode-button').title = model === 'auto' ? MODES[mode].note : 'Pinned: ' + model;
-  $('model-open').hidden = mode === 'moa';
-  if (mode === 'moa') {
-    $('mode-label').textContent = 'MoA · ' + moa.authors.length + ' × ' + moa.layers + ' + 1';
-    $('mode-button').title = 'Aggregator · ' + moa.editor;
-  }
   $('mode-list').innerHTML = Object.entries(MODES).map(([key, m]) =>
     '<button class="item" type="button" role="menuitemradio" aria-checked="' + (key === mode) + '" data-mode="' + key + '"><span>' + m.label +
     '<small>' + m.note + '</small></span><span class="end">' + (key === mode ? icon('check', 'small') : '') + '</span></button>').join('');
@@ -55,12 +49,6 @@ function announceModel() {
 $('mode-list').addEventListener('click', e => {
   const item = e.target.closest('[data-mode]');
   if (!item) return;
-  if (item.dataset.mode === 'moa') {
-    e.stopPropagation();
-    closeMenu();
-    configureMoA();
-    return;
-  }
   mode = item.dataset.mode;
   store.set(MODE_KEY, mode);
   drawMode();
@@ -85,25 +73,46 @@ $('model-list').addEventListener('click', e => {
 let announced = false;
 onStatus(({pricing}) => {
   models = (pricing?.models || []).filter(m => m.selectable);
+  if (settings) settings.disabled = false;
   if (!announced) { announced = true; announceModel(); }
 });
 
 const dialog = $('moa-dialog'), authors = $('moa-authors');
 const selectedAuthors = () => [...authors.querySelectorAll('input:checked')].map(el => el.value);
+const automatic = () => $('moa-selection').value === 'auto';
+function drawFlow() {
+  const size = moa.count || moa.authors.length;
+  const nodes = Array.from({length: Math.min(size, 6)}, (_, i) => 4 + 30 * i / (Math.min(size, 6) - 1));
+  const columns = Array.from({length: moa.layers + 1}, (_, i) => i === moa.layers ? [19] : nodes);
+  const x = i => 10 + i * 92;
+  const paths = columns.slice(1).map((next, i) => columns[i].map(y => next.map(z =>
+    '<path d="M' + x(i) + ' ' + y + ' c43 0 49 ' + (z-y) + ' 92 ' + (z-y) + '"/>').join('')).join('')).join('');
+  const circles = columns.map((col, i) => col.map(y =>
+    '<circle cx="' + x(i) + '" cy="' + y + '" r="' + (col.length === 1 ? 5 : 2.7) + '"/>').join('')).join('');
+  const width = x(moa.layers) + 10;
+  $('moa-flow').innerHTML = '<svg aria-hidden="true" width="' + width + '" viewBox="0 0 ' + width + ' 38">' + paths + circles + '</svg>' +
+    '<span>' + size + ' models · ' + moa.layers + (moa.layers === 1 ? ' layer' : ' layers') + ' · 1 aggregator</span>';
+  settings.innerHTML = '<span>' + (moa.count ? 'Auto' : 'Manual') + ' · ' + (size * moa.layers + 1) + ' calls</span>' + icon('down', 'small');
+  settings.title = 'Models, layers and aggregator · retries may add calls';
+}
+if (settings) drawFlow();
 function countCalls() {
-  const n = selectedAuthors().length, layers = Number($('moa-layers').value);
-  $('moa-apply').disabled = n < 2;
-  $('moa-count').textContent = n < 2 ? 'Select at least two available models.' :
-    n + ' authors × ' + layers + ' layers + 1 aggregator = ' + (n * layers + 1) + ' requests per message';
+  $('moa-manual').hidden = automatic();
+  $('moa-size-row').hidden = !automatic();
+  const n = automatic() ? $('moa-size').valueAsNumber : selectedAuthors().length;
+  const layers = Number($('moa-layers').value);
+  const valid = Number.isSafeInteger(n) && n >= 2 && n <= models.length;
+  $('moa-apply').disabled = !valid;
+  $('moa-count').textContent = !valid ? 'Choose at least two models · ' + models.length + ' available' :
+    n + ' × ' + layers + ' + 1 = ' + (n * layers + 1) + ' planned calls. Retries may add calls.';
 }
 function configureMoA() {
-  // Spread the initial selection across providers where possible.
-  const first = models.filter((m, i) => models.findIndex(other => other.provider === m.provider) === i);
-  const defaults = [...new Set([...first, ...models])].slice(0, 3);
-  const selected = moa?.authors || defaults.map(m => m.id);
-  const editor = moa?.editor || defaults.find(m => m.tier === 'L')?.id || defaults[0]?.id;
+  $('moa-selection').value = moa.authors ? 'manual' : 'auto';
+  $('moa-size').max = models.length;
+  $('moa-size').value = Math.min(models.length, moa.count || moa.authors.length);
+  const selected = moa.authors || models.slice(0, moa.count).map(m => m.id);
   authors.replaceChildren();
-  $('moa-editor').replaceChildren();
+  $('moa-editor').replaceChildren(new Option('Auto · Tier L', 'auto'));
   $('moa-filter').value = '';
   $('moa-layers').value = moa?.layers || 2;
   authors.scrollTop = 0;
@@ -115,7 +124,7 @@ function configureMoA() {
     const name = m.id + ' · ' + m.billing;
     label.append(box, name);
     authors.append(label);
-    $('moa-editor').add(new Option(name, m.id, false, m.id === editor));
+    if (m.tier === 'L') $('moa-editor').add(new Option(name, m.id, false, m.id === moa.editor));
   }
   countCalls();
   dialog.returnValue = '';
@@ -125,15 +134,13 @@ $('moa-filter').addEventListener('input', e => {
   const query = e.target.value.trim().toLowerCase();
   for (const row of authors.children) row.hidden = !row.textContent.toLowerCase().includes(query);
 });
-dialog.addEventListener('change', countCalls);
+settings?.addEventListener('click', configureMoA);
+dialog.addEventListener('input', countCalls);
 dialog.addEventListener('close', () => {
   if (dialog.returnValue !== 'apply') return;
-  moa = {authors: selectedAuthors(), layers: Number($('moa-layers').value), editor: $('moa-editor').value};
-  model = 'auto';
-  mode = 'moa';
-  drawMode();
-  drawSearch();
-  announceModel();
+  const selection = automatic() ? {count: $('moa-size').valueAsNumber} : {authors: selectedAuthors()};
+  moa = {...selection, layers: Number($('moa-layers').value), editor: $('moa-editor').value};
+  drawFlow();
   $('chat-input').focus();
 });
 
@@ -141,7 +148,7 @@ dialog.addEventListener('close', () => {
 // The item says why it cannot be used rather than hiding: a mode that keeps
 // the question here, a server not configured, or one that failed to start.
 function searchBlockedReason() {
-  if (mode === 'moa') return 'Off in MoA';
+  if (moa) return 'Off in MoA';
   if (mode === 'local') return 'Off in Local only: the query would leave this Mac';
   if (mode === 'private') return 'Off in Private: the query would go to a search engine';
   if (!searchStatus) return 'Checking…';

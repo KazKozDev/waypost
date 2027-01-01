@@ -144,6 +144,11 @@ def classify_error(
             # A daily quota with no reset stated: an hour, not a minute.
             retry_after = max(retry_after, 3600.0)
         scope = "free_tier" if "free-models-per" in low else ""
+        if status == 429 and "monthly usage limit" in low:
+            # Account-wide, not a per-model burst. Recheck after an hour
+            # in case credits were added or the plan changed.
+            scope = "account"
+            retry_after = max(retry_after, 3600.0)
         return ProviderError(Verdict.SWITCH, status, body[:300], retry_after, scope)
     if status in (401, 403):
         return ProviderError(Verdict.SWITCH, status, "auth failed", 3600.0)

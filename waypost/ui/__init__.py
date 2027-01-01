@@ -15,8 +15,21 @@ __all__ = [
 ]
 
 
-def render_chat_html() -> str:
-    return page("Chat", "chat", body_of("chat"), css=("markdown", "chat"), js="chat")
+def render_chat_html(*, moa: bool = False) -> str:
+    title = "MoA" if moa else "Chat"
+    body = body_of("chat").format(
+        variant=" data-moa" if moa else "",
+        heading="Mixture of Agents" if moa else "What can I help with?",
+        subtitle=("<p>Models draft independently, refine each other’s work and combine it "
+                  "into one answer.</p>") if moa else "",
+        placeholder="Ask the models…" if moa else "Message Waypost…",
+        flow='<div id="moa-flow"></div>' if moa else "",
+        settings=('<button id="moa-settings" disabled class="quiet" type="button" '
+                  'aria-haspopup="dialog">Auto · 7 calls</button>') if moa else "",
+        hidden=" hidden" if moa else "",
+    )
+    styles = ("markdown", "chat", "moa") if moa else ("markdown", "chat")
+    return page(title, title.lower(), body, css=styles, js="chat")
 
 
 def render_swarm_html() -> str:

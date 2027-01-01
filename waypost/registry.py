@@ -52,6 +52,7 @@ class Offering:
     tier: Tier = Tier.M
     ctx_window: int = 8192
     max_output: int = 4096
+    max_output_declared: bool = field(default=True, kw_only=True)
     caps: set[Capability] = field(default_factory=set)
 
     # Data policy. trains_on_data=True is the price of a free tier.
@@ -372,6 +373,7 @@ def _parse_offering(provider: dict, model: dict) -> Offering:
         tier=Tier(model.get("tier", "M")),
         ctx_window=model.get("ctx_window", 8192),
         max_output=model.get("max_output", 4096),
+        max_output_declared="max_output" in model,
         caps=caps,
         trains_on_data=provider.get("trains_on_data", True),
         is_local=is_local,
