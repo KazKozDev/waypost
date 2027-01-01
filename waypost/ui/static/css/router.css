@@ -1,0 +1,62 @@
+.router { height: 100%; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #38383b transparent; }
+.router-inner { max-width: 900px; margin: 0 auto; padding: 20px 32px 48px; }
+.router-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 24px; }
+.lead { margin: 0 0 16px; font-size: 13px; line-height: 18px; color: var(--ash); }
+.lead code { font-size: 12px; }
+.alert { margin: 0 0 16px; font-size: 13px; line-height: 18px; color: var(--wait); }
+
+/* The numbers that matter, without boxes around them. */
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 24px; margin: 8px 0 32px; }
+.figures dt { font-size: 13px; line-height: 18px; color: var(--ash); }
+.figures dd { margin-top: 4px; font-size: 23px; line-height: 30px; font-weight: 350; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.figures dd small { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; letter-spacing: 0; font-weight: 400; color: var(--ash); }
+.figures .warn { color: var(--wait); }
+
+/* One surface for every list, table and disclosure. */
+.sheet { margin-bottom: 20px; padding: 4px 22px; border-radius: 22px; background: var(--sheet); box-shadow: inset 0 1px 0 #ffffff0a; }
+.sheet > h2 { padding: 16px 0 8px; font-size: 15px; line-height: 20px; letter-spacing: -.01em; }
+.sheet > * + .line, .sheet details + details, .sheet .line + details { border-top: 1px solid var(--seam); }
+.line { min-height: 52px; padding: 14px 0; display: flex; align-items: center; justify-content: space-between; gap: 6px 24px; font-size: 14px; line-height: 20px; text-decoration: none; }
+.line > span:last-child { color: var(--ash); font-size: 13px; text-align: right; overflow-wrap: anywhere; }
+.line .icon, summary .icon { color: var(--ash); }
+.line .note, .stack .note { display: block; color: var(--ash); font-size: 13px; line-height: 18px; }
+.line .strong { color: var(--ink); }
+a.line:hover > span:first-child { color: var(--champagne); }
+.sheet summary { min-height: 52px; padding: 14px 0; display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; font-size: 14px; line-height: 20px; border-radius: 8px; }
+.sheet summary::-webkit-details-marker { display: none; }
+.sheet summary .end { margin-left: auto; font-size: 13px; color: var(--ash); text-align: right; }
+.sheet summary > .icon { transition: transform var(--motion); }
+.sheet details[open] > summary > .icon { transform: rotate(180deg); }
+.fold { padding: 0 0 18px; }
+.fold .line { min-height: 0; padding: 9px 0; font-size: 13px; }
+.fold .line + .line { border-top: 1px solid var(--seam); }
+.scroll { overflow-x: auto; scrollbar-width: thin; scrollbar-color: #38383b transparent; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+th { padding: 8px 20px 8px 0; font-weight: 400; font-size: 12px; text-align: left; color: var(--ash); white-space: nowrap; }
+td { padding: 11px 20px 11px 0; border-top: 1px solid var(--seam); vertical-align: top; }
+td:last-child, th:last-child { padding-right: 0; }
+td.id { overflow-wrap: anywhere; min-width: 180px; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+td.soft { color: var(--ash); }
+td .mono { font-size: 12px; }
+.state { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.warn { color: var(--wait); } .bad { color: var(--error); }
+.meter { display: inline-block; vertical-align: 2px; width: 84px; height: 4px; margin-right: 10px; border-radius: 2px; background: var(--raised); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 2px; background: var(--champagne); }
+.meter.warn i { background: var(--wait); }
+
+/* Providers */
+.editor { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 2px 0 18px 20px; }
+.editor .input { flex: 1 1 220px; }
+.editor .aside { flex-basis: 100%; font-size: 12px; line-height: 16px; color: var(--ash); }
+.editor .aside a { text-underline-offset: 2px; }
+
+/* Reports */
+.tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.tools .input { flex: 1 1 180px; max-width: 300px; margin-left: auto; }
+.switch.small { flex-wrap: wrap; }
+.switch button { height: 30px; padding: 0 14px; border-radius: 15px; font-size: 13px; line-height: 18px; color: var(--ash); }
+.switch.small a { height: 30px; padding: 0 14px; }
+.switch button:hover { color: var(--ink); }
+.switch button[aria-pressed="true"] { background: var(--raised); box-shadow: var(--rim); color: var(--ink); }
+@media (max-width: 700px) { .router-inner { padding: 12px 18px 32px; } .sheet { padding: 4px 16px; } .editor { padding-left: 0; } .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; } }

@@ -44,3 +44,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["waypost*"]
+
+[tool.setuptools.package-data]
+"waypost.ui" = ["pages/*.html", "static/**/*"]

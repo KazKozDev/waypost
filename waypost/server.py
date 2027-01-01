@@ -17,14 +17,12 @@ the router makes on already-prepared data.
 from __future__ import annotations
 
 import asyncio
-import base64 as _b64
 import hmac
 import json
 from datetime import datetime
 import logging
 import random
 import re
-import os as _os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -89,8 +87,12 @@ from .responses import ResponsesStreamTranslator, chat_to_response, responses_to
 from .router import Router
 from .schemas import ChatMessage, ChatRequest, RequestProfile, RouterError, RouterMeta, Tier
 from .telemetry import AttemptLogEntry, Telemetry
-from .ui import render_chat_html, render_dashboard_html, render_setup_html, render_swarm_html
+from .ui import (
+    STATIC_DIR, FreshStaticFiles, models_html, probe_html, render_chat_html, render_dashboard_html,
+    render_providers_html, render_setup_html, render_swarm_html, stats_html,
+)
 from .swarm.service import SwarmService
+from .tool_history import flatten_tool_history
 from .verify import Verifier
 
 log = logging.getLogger("waypost.server")
@@ -868,6 +870,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(PathNormalizationMiddleware)
+app.mount("/static", FreshStaticFiles(directory=STATIC_DIR), name="static")
 
 
 # ------------------------------------------------------ lazy services
@@ -1572,6 +1575,13 @@ def _get_providers_data(registry: Registry) -> dict[str, Any]:
             }
         )
 
+    # Providers that answer without a key from this page: keyless and local.
+    known = {p["id"] for p in keys.PROVIDER_DEFS}
+    others: dict[str, list] = {}
+    for o in all_offerings:
+        if paused.page_id(o.provider) not in known:
+            others.setdefault(o.provider, []).append(o)
+
     usable_cloud_models = sum(1 for o in all_offerings if not o.is_local and o.usable)
 
     return {
@@ -1581,13 +1591,15 @@ def _get_providers_data(registry: Registry) -> dict[str, Any]:
             "usable_cloud_models": usable_cloud_models,
         },
         "providers": prov_list,
+        "keyless": [
+            {"name": name, "models": len(offerings), "usable": sum(1 for o in offerings if o.usable)}
+            for name, offerings in sorted(others.items())
+        ],
     }
 
 
 @app.get("/providers", response_class=HTMLResponse)
 async def providers_page():
-    from .ui import render_providers_html
-
     data = _get_providers_data(app.state.registry)
     return HTMLResponse(render_providers_html(data))
 
@@ -1814,825 +1826,12 @@ async def list_models(request: Request):
             "backends": backends,
             "models": models_data,
         }
-        return HTMLResponse(_models_html(payload))
+        return HTMLResponse(models_html(payload))
     return {"object": "list", "data": data}
 
 
-# Logo/favicon for HTML pages. Load the PNG (macos/icon-96.png)
-# at startup; if the file is missing — fall back to an inline-SVG cross.
-_LOGO_PNG = "macos/icon-96.png"
-if _os.path.exists(_LOGO_PNG):
-    with open(_LOGO_PNG, "rb") as _f:
-        _LOGO_URI = "data:image/png;base64," + _b64.b64encode(_f.read()).decode()
-    _LOGO = f'<img src="{_LOGO_URI}" width=22 height=22 alt="waypost" style="border-radius:4px;vertical-align:-4px">'
-    _FAVICON = _LOGO_URI
-else:
-    _LOGO = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" '
-        'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-        'stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px">'
-        '<path d="M8.5 2.5h7v6h6v7h-6v6h-7v-6h-6v-7h6z"/>'
-        '<path d="M12 5v2M12 17v2M5 12h2M17 12h2" stroke-linecap="butt"/>'
-        "</svg>"
-    )
-    _FAVICON = "data:image/svg+xml," + _LOGO.replace('"', "'").replace(
-        "<", "%3C"
-    ).replace(">", "%3E").replace("#", "%23").replace(" ", "%20")
-
-
-def _claude_theme_css() -> str:
-    """Pure minimalist monochrome grayscale design system."""
-    return """
-:root {
-  --bg: #FAFAFA;
-  --bg-subtle: #F4F4F5;
-  --card: #FFFFFF;
-  --card-hover: #F4F4F5;
-  --text: #09090B;
-  --text-secondary: #52525B;
-  --text-muted: #A1A1AA;
-  --border: #E4E4E7;
-  --border-subtle: #F4F4F5;
-  --border-focus: #09090B;
-  --accent: #09090B;
-  --accent-hover: #27272A;
-  --accent-fg: #FAFAFA;
-  --accent-bg: rgba(9, 9, 11, 0.05);
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.05);
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #09090B;
-    --bg-subtle: #141416;
-    --card: #18181B;
-    --card-hover: #202024;
-    --text: #FAFAFA;
-    --text-secondary: #A1A1AA;
-    --text-muted: #71717A;
-    --border: #27272A;
-    --border-subtle: #1E1E22;
-    --border-focus: #FAFAFA;
-    --accent: #FAFAFA;
-    --accent-hover: #E4E4E7;
-    --accent-fg: #09090B;
-    --accent-bg: rgba(250, 250, 250, 0.08);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
-  }
-}
-
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.55 var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-}
-a { color: var(--text); text-decoration: none; }
-a:hover { opacity: 0.8; }
-
-.claude-header {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  padding: 8px 24px;
-  background: var(--card);
-  border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 100;
-}
-.macos-app .claude-header,
-html.macos-app .claude-header,
-body.macos-app .claude-header {
-  padding-left: 20px;
-  -webkit-app-region: drag;
-  user-select: none;
-}
-.macos-app .claude-header .header-left {
-  width: 72px;
-}
-.claude-header .header-left {
-  display: flex;
-  align-items: center;
-  grid-column: 1;
-}
-.claude-header .brand-center,
-.claude-header .brand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-  color: var(--text);
-  grid-column: 2;
-}
-.brand-name, .brand-title {
-  font-family: var(--font-sans);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--text);
-}
-.claude-header .nav-tabs {
-  display: flex;
-  gap: 4px;
-  background: var(--bg-subtle);
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  justify-self: end;
-  grid-column: 3;
-}
-.macos-app .claude-header .brand,
-.macos-app .claude-header .brand-center,
-.macos-app .claude-header .nav-tabs,
-.macos-app .claude-header a,
-.macos-app .claude-header button,
-.macos-app .claude-header input,
-.macos-app .claude-header select {
-  -webkit-app-region: no-drag;
-}
-.brand-badge {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  border: 1px solid var(--border);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.nav-tabs {
-  display: flex;
-  gap: 3px;
-  align-items: center;
-  background: var(--bg-subtle);
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-}
-.nav-tab {
-  padding: 5px 12px;
-  border-radius: 4px;
-  color: var(--text-secondary);
-  text-decoration: none;
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: all 0.15s ease;
-}
-.nav-tab:hover {
-  color: var(--text);
-  text-decoration: none;
-}
-.nav-tab.active {
-  background: var(--card);
-  color: var(--text);
-  font-weight: 600;
-  box-shadow: var(--shadow-sm);
-}
-.page-container {
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 32px 24px;
-}
-h1.page-title {
-  font-family: var(--font-sans);
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  margin: 0 0 6px;
-  color: var(--text);
-}
-p.page-sub {
-  color: var(--text-secondary);
-  margin: 0 0 24px;
-  font-size: 13px;
-  line-height: 1.5;
-}
-p.page-sub code {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text);
-}
-.search-input {
-  width: 100%;
-  max-width: 320px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 7px 12px;
-  font-size: 13px;
-  color: var(--text);
-  outline: none;
-  font-family: var(--font-sans);
-  transition: border-color 0.15s ease;
-}
-.search-input:focus {
-  border-color: var(--border-focus);
-}
-.summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-  margin-bottom: 24px;
-}
-.stat-card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px 18px;
-  box-shadow: var(--shadow-sm);
-}
-.stat-card b {
-  font-size: 22px;
-  font-family: var(--font-sans);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  display: block;
-  color: var(--text);
-  margin-bottom: 2px;
-}
-.stat-card span {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-.claude-table-wrap {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
-}
-table.claude-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 13px;
-}
-table.claude-table th, table.claude-table td {
-  padding: 11px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-table.claude-table th {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: .05em;
-  color: var(--text-muted);
-  font-weight: 600;
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border);
-}
-table.claude-table tr:last-child td { border-bottom: none; }
-table.claude-table tr:hover td { background: var(--card-hover); }
-
-.id { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; }
-.detail { color: var(--text-secondary); font-size: 12px; max-width: 340px; }
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  font-size: 11px;
-  font-weight: 500;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-}
-.badge.free { color: var(--text); font-weight: 600; }
-.badge.paid { color: var(--text-muted); }
-.badge.local { color: var(--text); }
-
-.tier-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  font-size: 10.5px;
-  font-weight: 600;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  text-transform: uppercase;
-}
-.tier-s { background: var(--bg-subtle); color: var(--text-secondary); }
-.tier-m { background: var(--bg-subtle); color: var(--text); font-weight: 600; }
-.tier-l { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-"""
-
-
-def _nav_header(active: str = "chat") -> str:
-    return f"""<header class="claude-header">
-  <div class="header-left"></div>
-  <a href="/chat" class="brand-center brand">
-    <span class="brand-name">Waypost</span>
-  </a>
-  <nav class="nav-tabs">
-    <a href="/chat" class="nav-tab {'active' if active == 'chat' else ''}">Chat</a>
-    <a href="/swarm" class="nav-tab {'active' if active == 'swarm' else ''}">Swarm</a>
-    <a href="/dashboard" class="nav-tab {'active' if active == 'dashboard' else ''}">Dashboard</a>
-    <a href="/providers" class="nav-tab {'active' if active == 'providers' else ''}">Providers</a>
-    <a href="/setup" class="nav-tab {'active' if active == 'setup' else ''}">Setup</a>
-  </nav>
-</header>"""
-
-
-def _models_html(data: dict) -> str:
-    counts = data.get("counts", {})
-    backends = data.get("backends", [])
-    models = data.get("models", [])
-
-    engine_cards = []
-    for b in backends:
-        st = b.get("status", "offline")
-        st_badge = (
-            "<span class='badge free'>online</span>"
-            if st == "online"
-            else (
-                "<span class='badge'>configured</span>"
-                if st == "configured"
-                else "<span class='badge paid'>offline</span>"
-            )
-        )
-        count = b.get("models_count", 0)
-        url = b.get("url", "")
-        engine_cards.append(
-            f"""
-            <div class="stat-card" style="padding:14px 16px">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-                <b style="font-size:14px;margin:0;text-transform:capitalize">{b.get('name')}</b>
-                {st_badge}
-              </div>
-              <div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px">
-                <b>{count}</b> models loaded
-              </div>
-              <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);word-break:break-all">
-                {url}
-              </div>
-            </div>
-            """
-        )
-    engine_cards_html = "".join(engine_cards)
-
-    rows = []
-    for m in models:
-        free_badge = (
-            "<span class='badge free'>free</span>"
-            if m.get("free")
-            else "<span class='badge paid'>paid</span>"
-        )
-        local_badge = (
-            "<span class='badge local'>local</span>"
-            if m.get("is_local")
-            else "<span class='badge'>cloud</span>"
-        )
-        selectable_badge = (
-            "<span class='badge free'>active</span>"
-            if m.get("selectable")
-            else "<span class='badge paid'>standby</span>"
-        )
-        ctx = f"{m['ctx']//1000}K" if m.get("ctx") else "—"
-        detail = m.get("free_detail") or ""
-        src = m.get("free_source") or ""
-        if src and src not in ("unknown", "builtin", "—"):
-            detail = f"<span class='badge' style='font-size:10px;margin-right:4px'>{src}</span> {detail}"
-        t = str(m.get("tier", "auto")).lower()
-        kind = "local" if m.get("is_local") else "cloud"
-        is_free = "true" if m.get("free") else "false"
-
-        rows.append(
-            f"<tr data-kind='{kind}' data-free='{is_free}' data-tier='{t}' data-selectable='{str(m.get('selectable')).lower()}'>"
-            f"<td class=id>{m['id']}</td>"
-            f"<td><span style='font-weight:600'>{m.get('provider', '—')}</span></td>"
-            f"<td><span class='tier-tag tier-{t}'>{m.get('tier', '—')}</span></td>"
-            f"<td>{ctx}</td>"
-            f"<td>{free_badge} {local_badge}</td>"
-            f"<td>{selectable_badge}</td>"
-            f"<td class=detail>{detail}</td></tr>"
-        )
-
-    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Waypost — Models & Providers</title>
-<link rel=icon href="{_FAVICON}">
-<style>
-{_claude_theme_css()}
-.section-card {{
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 18px 22px;
-  margin-bottom: 20px;
-  box-shadow: var(--shadow-sm);
-}}
-.section-card h2 {{
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  text-transform: uppercase;
-  letter-spacing: .05em;
-  color: var(--text-muted);
-  margin: 0 0 12px;
-  font-weight: 600;
-}}
-.filter-pills {{
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-}}
-.filter-pill {{
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-  padding: 5px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}}
-.filter-pill:hover {{
-  color: var(--text);
-  border-color: var(--border-focus);
-}}
-.filter-pill.active {{
-  background: var(--card);
-  color: var(--text);
-  font-weight: 600;
-  border-color: var(--text);
-  box-shadow: var(--shadow-sm);
-}}
-</style></head><body>
-{_nav_header("models")}
-<div class="page-container">
-  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:20px">
-    <div>
-      <h1 class="page-title">Models & Providers</h1>
-      <p class="page-sub" style="margin-bottom:0">Unified catalog of cloud & local inference engines · <code>curl http://127.0.0.1:8080/v1/models</code></p>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center">
-      <input type="text" id="model-search" placeholder="Search models, providers, notes..." oninput="applyFilters()" class="search-input">
-      <a href="/v1/local?refresh=true" style="background:var(--accent);color:var(--accent-fg);padding:7px 13px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap">↻ Scan Engines</a>
-    </div>
-  </div>
-
-  <div class="summary-grid">
-    <div class="stat-card"><b>{counts.get('total', len(models))}</b><span>total models</span></div>
-    <div class="stat-card"><b>{counts.get('cloud', 0)}</b><span>cloud models</span></div>
-    <div class="stat-card"><b>{counts.get('active_engines', 0)}/{counts.get('total_engines', len(backends))}</b><span>local engines active</span></div>
-    <div class="stat-card"><b>{counts.get('free', 0)}</b><span>free & zero-cost</span></div>
-  </div>
-
-  <div class="section-card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-      <h2 style="margin:0">Local Inference Engines</h2>
-      <span style="font-size:11.5px;color:var(--text-muted)">On-device zero-egress backends</span>
-    </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
-      {engine_cards_html or '<div style="color:var(--text-muted);font-size:12px">No local backends configured</div>'}
-    </div>
-  </div>
-
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
-    <div class="filter-pills" id="filter-container">
-      <button class="filter-pill active" onclick="setFilter('all', this)">All Models ({counts.get('total', len(models))})</button>
-      <button class="filter-pill" onclick="setFilter('cloud', this)">Cloud ({counts.get('cloud', 0)})</button>
-      <button class="filter-pill" onclick="setFilter('local', this)">Local ({counts.get('local', 0)})</button>
-      <button class="filter-pill" onclick="setFilter('free', this)">Free Tier ({counts.get('free', 0)})</button>
-      <button class="filter-pill" onclick="setFilter('tier-s', this)">Tier S</button>
-      <button class="filter-pill" onclick="setFilter('tier-m', this)">Tier M</button>
-      <button class="filter-pill" onclick="setFilter('tier-l', this)">Tier L</button>
-    </div>
-  </div>
-
-  <div class="claude-table-wrap">
-    <table class="claude-table" id="models-table">
-      <thead><tr><th>Model ID</th><th>Provider</th><th>Tier</th><th>Context</th><th>Type / Cost</th><th>Selection</th><th>Verification Notes</th></tr></thead>
-      <tbody>{''.join(rows)}</tbody>
-    </table>
-  </div>
-</div>
-<script>
-let currentFilter = 'all';
-
-function setFilter(filter, el) {{
-  currentFilter = filter;
-  document.querySelectorAll('#filter-container .filter-pill').forEach(btn => btn.classList.remove('active'));
-  if (el) el.classList.add('active');
-  applyFilters();
-}}
-
-function applyFilters() {{
-  const query = (document.getElementById('model-search').value || '').toLowerCase();
-  const rows = document.querySelectorAll('#models-table tbody tr');
-  
-  rows.forEach(r => {{
-    const text = r.innerText.toLowerCase();
-    const kind = r.getAttribute('data-kind');
-    const free = r.getAttribute('data-free');
-    const tier = r.getAttribute('data-tier');
-    
-    let matchFilter = true;
-    if (currentFilter === 'cloud') matchFilter = (kind === 'cloud');
-    else if (currentFilter === 'local') matchFilter = (kind === 'local');
-    else if (currentFilter === 'free') matchFilter = (free === 'true');
-    else if (currentFilter === 'tier-s') matchFilter = (tier === 's');
-    else if (currentFilter === 'tier-m') matchFilter = (tier === 'm');
-    else if (currentFilter === 'tier-l') matchFilter = (tier === 'l');
-    
-    const matchQuery = text.includes(query);
-    r.style.display = (matchFilter && matchQuery) ? '' : 'none';
-  }});
-}}
-</script>
-</body></html>"""
-
-
-def _probe_html(data: dict) -> str:
-    summary = data.get("summary", {})
-    by_tier = summary.get("by_tier", {})
-    probes = data.get("probes", [])
-    breakers = data.get("breakers", {})
-    active_tier = data.get("filters", {}).get("tier") or "ALL"
-
-    tier_cards = []
-    for t_name, t_title in (
-        ("S", "Tier S · Small / Fast"),
-        ("M", "Tier M · Medium / General"),
-        ("L", "Tier L · Large / Reasoning"),
-    ):
-        ts = by_tier.get(t_name, {})
-        tot = ts.get("total", 0)
-        hlth = ts.get("healthy", 0)
-        deg = ts.get("degraded", 0)
-        dead = ts.get("dead", 0)
-        nokey = ts.get("no_key", 0)
-        avg = f"{ts['avg_ttft_ms']}ms" if ts.get("avg_ttft_ms") else "—"
-        tier_cards.append(
-            f"""
-        <div class="stat-card">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-            <span class="tier-tag tier-{t_name.lower()}">{t_name}</span>
-            <span style="font-weight:600;font-size:13px;color:var(--text)">{t_title}</span>
-          </div>
-          <div style="margin:6px 0">
-            <span style="font-size:22px;font-family:var(--font-sans);font-weight:700;color:var(--text);margin-right:8px">{hlth}/{tot}</span>
-            <span style="color:var(--text-secondary);font-size:12px">healthy · avg TTFT {avg}</span>
-          </div>
-          <div style="color:var(--text-muted);font-size:11px;margin-top:6px">
-            degraded: {deg} · dead: {dead} · no key: {nokey}
-          </div>
-        </div>
-        """
-        )
-    tier_cards_html = "".join(tier_cards)
-
-    brk_badges = []
-    for p, st in sorted(breakers.items()):
-        is_ok = st in ("closed", "ok", "healthy")
-        b_class = "free" if is_ok else "paid"
-        brk_badges.append(
-            f"<span class='badge {b_class}' style='font-family:var(--font-mono);margin:0 6px 6px 0;padding:4px 9px'>{p}: {st}</span>"
-        )
-    brk_html = (
-        "".join(brk_badges)
-        or '<span style="color:var(--text-muted);font-size:12px">all provider circuits nominal</span>'
-    )
-
-    rows = []
-    for r in probes:
-        t = str(r.get("tier", "M")).upper()
-        st = str(r.get("status", "unknown")).lower()
-        st_badge_class = (
-            "free"
-            if st in ("healthy", "ok", "online")
-            else ("paid" if st in ("dead", "failed", "error", "no_key") else "")
-        )
-        st_badge = f"<span class='badge {st_badge_class}'>{st}</span>"
-        ttft = r.get("ttft_p50_ms")
-        mark = "~" if r.get("ttft_estimated") else ""
-        lat_display = f"{mark}{round(ttft)}ms" if ttft else "—"
-
-        caps = r.get("caps", [])
-        caps_html = " ".join(
-            f"<span style='background:var(--bg-subtle);border:1px solid var(--border);color:var(--text-secondary);padding:1px 6px;border-radius:4px;font-size:11px;margin-right:4px'>{c}</span>"
-            for c in caps
-            if c != "stream"
-        )
-
-        err = r.get("error", "")
-        sample = r.get("sample", "")
-        detail_txt = (
-            f"<span style='color:var(--text-muted)'>{err}</span>"
-            if err
-            else (
-                f"<span style='color:var(--text-secondary);font-family:var(--font-mono);font-size:11px'>{sample}</span>"
-                if sample
-                else "<span style='color:var(--text-secondary)'>OK</span>"
-            )
-        )
-
-        rows.append(
-            f"""
-        <tr>
-          <td><span class="tier-tag tier-{t.lower()}">{t}</span></td>
-          <td class="id">{r.get('model_id')}</td>
-          <td><span style="font-weight:600">{r.get('provider')}</span></td>
-          <td>{st_badge}</td>
-          <td>{lat_display}</td>
-          <td>{caps_html or '—'}</td>
-          <td class="detail">{detail_txt}</td>
-        </tr>
-        """
-        )
-    rows_html = (
-        "".join(rows)
-        or "<tr><td colspan=7 style='color:var(--text-muted);padding:24px;text-align:center'>no models match filter</td></tr>"
-    )
-
-    filters_html = f"""
-    <div style="display:flex;gap:6px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
-      <div class="nav-tabs" style="padding:2px">
-        <a class="nav-tab {'active' if active_tier == 'ALL' else ''}" href="/v1/probe">All ({summary.get('total', 0)})</a>
-        <a class="nav-tab {'active' if active_tier == 'S' else ''}" href="/v1/probe?tier=S">Tier S ({by_tier.get('S', {}).get('total', 0)})</a>
-        <a class="nav-tab {'active' if active_tier == 'M' else ''}" href="/v1/probe?tier=M">Tier M ({by_tier.get('M', {}).get('total', 0)})</a>
-        <a class="nav-tab {'active' if active_tier == 'L' else ''}" href="/v1/probe?tier=L">Tier L ({by_tier.get('L', {}).get('total', 0)})</a>
-      </div>
-      <a style="margin-left:auto;background:var(--accent);color:var(--accent-fg);padding:6px 13px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;text-decoration:none" href="/v1/probe?refresh=true{'&tier=' + active_tier if active_tier != 'ALL' else ''}">↻ Run Live Probe</a>
-    </div>
-    """
-
-    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Waypost — Health & Probes</title>
-<link rel=icon href="{_FAVICON}">
-<style>
-{_claude_theme_css()}
-.section-card {{
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 18px 22px;
-  margin-bottom: 20px;
-  box-shadow: var(--shadow-sm);
-}}
-.section-card h2 {{
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  text-transform: uppercase;
-  letter-spacing: .05em;
-  color: var(--text-muted);
-  margin: 0 0 12px;
-  font-weight: 600;
-}}
-</style></head><body>
-{_nav_header("probe")}
-<div class="page-container">
-  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:20px">
-    <div>
-      <h1 class="page-title">Health & Probes</h1>
-      <p class="page-sub" style="margin-bottom:0">Active availability probes, TTFT latency & circuit breakers · <code>curl http://127.0.0.1:8080/v1/probe</code></p>
-    </div>
-    <a style="background:var(--accent);color:var(--accent-fg);padding:7px 14px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;text-decoration:none;display:inline-block" href="/v1/probe?refresh=true{'&tier=' + active_tier if active_tier != 'ALL' else ''}">Run Live Probe</a>
-  </div>
-
-  <div class="summary-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">{tier_cards_html}</div>
-
-  <div class="section-card">
-    <h2>Provider Circuit Breakers</h2>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-      {brk_html}
-    </div>
-  </div>
-
-  {filters_html}
-  <div class="claude-table-wrap">
-    <table class="claude-table"><thead><tr><th>Tier</th><th>Model</th><th>Provider</th><th>Status</th><th>TTFT / Latency</th><th>Caps</th><th>Details / Reason</th></tr></thead>
-    <tbody>{rows_html}</tbody></table>
-  </div>
-</div>
-</body></html>"""
-
-
-def _stats_html(s: dict) -> str:
-    ex = s.get("executor", {})
-    cascade = s.get("cascade", {})
-    hedging = s.get("hedging", {})
-    last = s.get("last_24h", [])
-    savings = s.get("savings", {})
-    saved_usd = savings.get("total_saved_usd", 0.0)
-
-    def pct(v):
-        return f"{round(v*100, 1)}%"
-
-    cards = [
-        (f"${saved_usd:,.2f}", "estimated saved"),
-        (ex.get("requests", 0), "requests"),
-        (pct(s.get("cache_hit_rate", 0)), "cache hits"),
-        (pct(s.get("semantic_hit_rate", 0)), "semantic cache"),
-        (pct(cascade.get("escalation_rate", 0)), "cascade escalations"),
-        (ex.get("hedges", 0), "hedge attempts"),
-        (ex.get("billed", 0), "billed responses"),
-    ]
-    cards_html = "".join(
-        f"<div class='stat-card'><b>{v}</b><span>{lbl}</span></div>" for v, lbl in cards
-    )
-
-    cascade_reasons = cascade.get("reasons", {})
-    reasons_html = ", ".join(f"{k}: {v}" for k, v in cascade_reasons.items()) or "—"
-
-    idem = s.get("idempotency", {})
-    embed = s.get("embeddings", {})
-    comp = s.get("compression", {})
-    prof_txt = "yes" if cascade.get("profitable") else "no"
-
-    rows = []
-    for r in sorted(last, key=lambda x: x.get("attempts", 0), reverse=True):
-        sr = r.get("success_rate", 0)
-        rows.append(
-            f"<tr><td class=id>{r['offering']}</td>"
-            f"<td>{r.get('attempts', 0)}</td>"
-            f"<td><span class='badge free'>{pct(sr)}</span></td>"
-            f"<td>{round(r.get('avg_latency_ms', 0))}</td>"
-            f"<td>{r.get('tokens', 0):,}</td></tr>"
-        )
-    rows_html = (
-        "".join(rows)
-        or "<tr><td colspan=5 style='color:var(--text-muted);padding:20px;text-align:center'>no data</td></tr>"
-    )
-
-    return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Waypost — Analytics & Stats</title>
-<link rel=icon href="{_FAVICON}">
-<style>
-{_claude_theme_css()}
-.section-card {{
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 18px 22px;
-  margin-bottom: 18px;
-  box-shadow: var(--shadow-sm);
-}}
-.section-card h2 {{
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  text-transform: uppercase;
-  letter-spacing: .05em;
-  color: var(--text-muted);
-  margin: 0 0 12px;
-  font-weight: 600;
-}}
-.kv {{ color: var(--text-secondary); font-size: 13px; margin: 6px 0; }}
-.kv b {{ color: var(--text); font-weight: 600; }}
-</style></head><body>
-{_nav_header("stats")}
-<div class="page-container">
-  <h1 class="page-title">Analytics & Telemetry</h1>
-  <p class="page-sub">Execution performance, cost savings & optimization metrics · <code>curl http://127.0.0.1:8080/v1/stats</code></p>
-  <div class="summary-grid">{cards_html}</div>
-  <div class="section-card">
-    <h2>Cost Savings vs Paid Commercial APIs</h2>
-    <div class="kv">Total saved: <b>${saved_usd:,.2f}</b> · routed free tokens: <b>{savings.get('total_tokens',0):,}</b> across <b>{savings.get('total_requests',0)}</b> requests</div>
-    <div class="kv">Baseline comparison: <b>GPT-4o-mini (Tier S)</b> · <b>Claude 3.5 Sonnet (Tier M)</b> · <b>OpenAI o1 (Tier L)</b></div>
-  </div>
-  <div class="section-card">
-    <h2>Cascade & Optimization Mechanics</h2>
-    <div class="kv">Cascade answers: <b>{cascade.get('answers',0)}</b> · escalations: <b>{cascade.get('escalations',0)}</b> ({pct(cascade.get('escalation_rate',0))}) · profitable: <b>{prof_txt}</b></div>
-    <div class="kv">Escalation reasons: <b>{reasons_html}</b></div>
-    <div class="kv">Hedge attempts: <b>{hedging.get('attempts',0)}</b> · hedged: <b>{hedging.get('hedged',0)}</b> ({pct(hedging.get('rate',0))})</div>
-    <div class="kv">Idempotency: replays <b>{idem.get('replays',0)}</b> · buffer <b>{idem.get('stored',0)}</b></div>
-    <div class="kv">Compression: <b>{comp.get('mode','—')}</b> · embeddings: <b>{embed.get('backend','—')}</b></div>
-  </div>
-  <div class="claude-table-wrap">
-    <div style="padding:16px 20px 0"><h2 style="font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin:0;font-weight:600">Last 24h Activity</h2></div>
-    <table class="claude-table" style="margin-top:12px">
-      <thead><tr><th>Model / Offering</th><th>Attempts</th><th>Success Rate</th><th>Avg Latency, ms</th><th>Tokens</th></tr></thead>
-      <tbody>{rows_html}</tbody>
-    </table>
-  </div>
-</div>
-</body></html>"""
-
-
 def _pricing_html(data: dict) -> str:
-    return _models_html(
+    return models_html(
         {
             "counts": data.get("counts", {}),
             "backends": [],
@@ -2642,7 +1841,7 @@ def _pricing_html(data: dict) -> str:
 
 
 def _local_html(data: dict) -> str:
-    return _models_html(
+    return models_html(
         {
             "counts": {
                 "total": data.get("total_models", len(data.get("models", []))),
@@ -2751,7 +1950,7 @@ async def probe_endpoint(
     }
 
     if "text/html" in request.headers.get("accept", ""):
-        return HTMLResponse(_probe_html(payload))
+        return HTMLResponse(probe_html(payload))
     return payload
 
 
@@ -3102,7 +2301,7 @@ def _build_stats_payload() -> dict:
 async def stats(request: Request):
     payload = _build_stats_payload()
     if "text/html" in request.headers.get("accept", ""):
-        return HTMLResponse(_stats_html(payload))
+        return HTMLResponse(stats_html(payload))
     return payload
 
 
@@ -3110,7 +2309,7 @@ async def stats(request: Request):
 @app.get("/chat")
 @app.get("/v1/chat")
 async def chat_page(request: Request):
-    """Interactive Anthropic Claude-style chat web interface."""
+    """The Chat page."""
     return HTMLResponse(render_chat_html())
 
 
@@ -3140,7 +2339,7 @@ async def swarm_runs():
     return {"runs": app.state.swarm_service.list_runs()}
 
 
-# The four below are plain functions on purpose: they start and stop
+# The functions below without async are plain on purpose: they start and stop
 # processes, run git and call this same server over HTTP. FastAPI runs them
 # in a thread; on the event loop the server would wait for itself.
 @app.post("/v1/swarm/runs")
@@ -3150,7 +2349,7 @@ def swarm_create(payload: dict = Body(...)):
             str(payload.get("task", "")), model=str(payload.get("model", "auto")),
             privacy=str(payload.get("privacy", "normal")),
             allow_python=bool(payload.get("allow_python", True)),
-            engine=str(payload.get("engine", "hive")))
+            engine=str(payload.get("engine", "hive")), files=payload.get("files"))
         return app.state.swarm_service.status(run_id)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3197,9 +2396,9 @@ def swarm_delete(run_id: str):
 
 
 @app.post("/v1/swarm/runs/{run_id}/messages")
-async def swarm_message(run_id: str, payload: dict = Body(...)):
+def swarm_message(run_id: str, payload: dict = Body(...)):
     try:
-        app.state.swarm_service.message(run_id, str(payload.get("text", "")))
+        app.state.swarm_service.message(run_id, str(payload.get("text", "")), files=payload.get("files"))
         return app.state.swarm_service.status(run_id)
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3739,26 +2938,7 @@ def _search_hint(n: int) -> str:
 
 
 def _flatten_search_history(messages: list[dict]) -> list[dict]:
-    """The last round has no tools: some providers refuse tool messages
-    without tool definitions, and tool_choice "none" makes others fail when
-    the model calls one anyway. The results become plain context — named
-    web_*, which the guard treats as untrusted like a tool message."""
-    out: list[dict] = []
-    for m in messages:
-        if m.get("role") == "assistant" and m.get("tool_calls"):
-            asked = ", ".join(
-                f"{c.get('function', {}).get('name')}({c.get('function', {}).get('arguments', '')})"
-                for c in m["tool_calls"]
-            )
-            out.append({"role": "assistant", "content": (m.get("content") or "") + f"\n[searched: {asked}]"})
-        elif m.get("role") == "tool":
-            out.append({"role": "user", "name": "web_results",
-                        "content": f"Search result ({m.get('name', 'search')}):\n{m.get('content', '')}"})
-        else:
-            out.append(m)
-    out.append({"role": "user", "name": "web_results",
-                "content": "The search limit is reached. Answer now from the results above."})
-    return out
+    return flatten_tool_history(messages, "The search limit is reached. Answer now from the results above.")
 
 
 def _merge_search_meta(rounds: list[dict], steps: list[dict], started: float) -> dict:

@@ -10,11 +10,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .attachments import add_to_run, decode_files, write_files
+from .briefing import CRITIC_BRIEF, LEAD_BRIEF
 from .bus import assign_worker, init_hive, post_message, stop_bus
 from .quota import fetch_distinct_models
-from .store import EXIT_DONE, HiveStore
+from .store import EXIT_DONE, HiveStore, extract_mentions
 
 MAX_HIVE_AGENTS = 5
+LEAD = "architect"
+UI_MAX_HOPS = 16
+UI_MAX_MESSAGES = 60
 _EXTRA_AGENT_NAMES = ("architect", "critic", "builder", "researcher", "reviewer")
 _EXTRA_AGENT_ROLES = {
     "architect": "Architect — propose structure and challenge trade-offs",
@@ -63,6 +68,14 @@ def _map_status(state: dict[str, Any], store: HiveStore, running: bool) -> str:
     if state.get("closing"):
         return "partial"
     return "idle"
+
+
+def _stop_reason(store: HiveStore) -> str | None:
+    """Why the run ended without an answer, as the bus wrote it."""
+    try:
+        return str(json.loads(store.status_path.read_text(encoding="utf-8")).get("reason") or "") or None
+    except (OSError, ValueError):
+        return None
 
 
 def hive_status(run_id: str, directory: Path, *, full_board: bool = False) -> dict[str, Any]:
@@ -147,6 +160,7 @@ def hive_status(run_id: str, directory: Path, *, full_board: bool = False) -> di
                 "auto": bool(entry.get("auto")),
                 "hop": int(entry.get("hop") or 0),
                 "ts": entry.get("ts"),
+                "tools": entry.get("tools") or [],
             }
         )
 
@@ -171,7 +185,7 @@ def hive_status(run_id: str, directory: Path, *, full_board: bool = False) -> di
         "calls": int(state.get("msg_count", 0)),
         "task": str(state.get("goal", "")),
         "draft": board_md,
-        "error": None,
+        "error": _stop_reason(store) if status == "partial" else None,
         "paused": False,
         "pending_messages": [],
         "running": running,
@@ -184,6 +198,7 @@ def hive_status(run_id: str, directory: Path, *, full_board: bool = False) -> di
         "tasks": tasks,
         "agents_detail": agents_detail,
         "max_agents": MAX_HIVE_AGENTS,
+        "attachments": state.get("attachments", []),
         "collective": None,
         "tasks_total": len(roster),
         "tasks_done": sum(1 for i in roster.values() if i.get("status") == "done"),
@@ -224,10 +239,26 @@ def hive_events(directory: Path, offset: int = 0) -> dict[str, Any]:
     return {"events": chunk, "next_offset": min(len(items), offset + 100)}
 
 
-def hive_message(directory: Path, text: str) -> dict[str, Any]:
-    """Post a coordinator message from the UI composer into the Hive board."""
+def hive_message(directory: Path, text: str, *, base_url: str, files: Any = None) -> dict[str, Any]:
+    """Post the user's message to the board and make sure somebody answers it.
+
+    A `@mention` addresses one agent, otherwise the whole team. The bus stops
+    when a run is finished, so a follow-up starts it again."""
     store = hive_store_for(directory)
-    return post_message(store, sender="coordinator", to=["all"], text=text, kind="post")
+    own = hive_is_apps_own(directory)
+    attached = decode_files(files)
+    if attached and not own:
+        raise RuntimeError("Files can be attached only to a run started in the app")
+    if attached:
+        with store.locked():
+            state, names = add_to_run(store, store.load_state(), attached)
+            store.save_state(state)
+        text = f"{text.strip()}\n\nAttached: {', '.join(names)}"
+    mentioned = extract_mentions(text, set(store.load_state().get("available_ops") or []))
+    result = post_message(store, sender="coordinator", to=mentioned or ["all"], text=text, route_later=True)
+    if own and store.running_pid() is None:
+        _launch_hive_bus(store, base_url)
+    return result
 
 
 def hive_stop(directory: Path) -> bool:
@@ -352,19 +383,24 @@ def hive_create_ui_run(
     task: str,
     *,
     base_url: str = "http://127.0.0.1:8080/v1",
-    max_hops: int = 40,
-    max_messages: int = 120,
+    max_hops: int = UI_MAX_HOPS,
+    max_messages: int = UI_MAX_MESSAGES,
     start_bus: bool = True,
     privacy: str = "default",
+    files: Any = None,
 ) -> dict[str, Any]:
     """Create a self-contained git-backed Hive run inside `swarm-ui/<run_id>/`."""
+    attached = decode_files(files)
+    described: list[dict[str, Any]] = []
     directory.mkdir(parents=True, exist_ok=True)
     if not (directory / ".git").exists():
         subprocess.run(["git", "init", "-q"], cwd=directory, check=True)
         subprocess.run(["git", "config", "user.email", "hive@waypost.local"], cwd=directory, check=True)
         subprocess.run(["git", "config", "user.name", "Waypost Hive"], cwd=directory, check=True)
         (directory / "TASK.md").write_text(task.strip() + "\n", encoding="utf-8")
-        subprocess.run(["git", "add", "TASK.md"], cwd=directory, check=True)
+        described = write_files(directory, attached) if attached else []
+        subprocess.run(["git", "add", "-f", "TASK.md", *(["attachments"] if attached else [])],
+                       cwd=directory, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "hive base"], cwd=directory, check=True)
 
     # Pinned models come from the whole pool, including providers strict
@@ -372,7 +408,8 @@ def hive_create_ui_run(
     models = [] if privacy == "strict" else fetch_distinct_models(base_url, count=MAX_HIVE_AGENTS)
     pool: dict[str, dict[str, Any]] = {}
     for idx, name in enumerate(_EXTRA_AGENT_NAMES):
-        pool[name] = {"model": models[idx] if idx < len(models) else "auto", "billing": "pool"}
+        pool[name] = {"model": models[idx] if idx < len(models) else "auto", "billing": "pool",
+                      "role": _EXTRA_AGENT_ROLES[name]}
 
     init_hive(
         directory,
@@ -383,16 +420,19 @@ def hive_create_ui_run(
         always_debate=True,
         base_url=base_url,
         privacy=privacy,
+        lead=LEAD,
     )
     store = HiveStore(directory)
+    with store.locked():
+        store.save_state({**store.load_state(), "attachments": described})
     deferred = _DeferredBackend()
-    for name in ("architect", "critic"):
+    for name, brief in ((LEAD, LEAD_BRIEF), ("critic", CRITIC_BRIEF)):
         assign_worker(
             store,
             deferred,
             name,
             _EXTRA_AGENT_ROLES[name],
-            f"Analyze the goal: {task.strip()}. Post your position and critique peers via `@mention`.",
+            brief,
             model=pool[name]["model"],
             wake=False,
         )
@@ -448,8 +488,7 @@ def hive_add_agent(
         chosen_name, "Specialist — critique peers and contribute to the board"
     )
     chosen_brief = (brief or "").strip() or (
-        f"Join the ongoing debate on `{state.get('goal', '')}`. "
-        "Read the board, critique teammates' claims directly using `@mentions`, and contribute your perspective."
+        "You join a team already at work. Read the board, do what your role adds to the goal and post the result."
     )
 
     res = assign_worker(

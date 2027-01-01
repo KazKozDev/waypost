@@ -725,3 +725,17 @@ def test_spend_first_still_leads_when_the_predictor_raises_the_tier(db):
     p = classify_l0(q)
     assert p.tier is Tier.S
     assert r.plan(q, p)[0].offering.key == "ollama-cloud/flash"
+
+
+def test_the_guards_marker_does_not_reach_the_provider():
+    """Mistral answered 422 to `name` on a user message, and a search ended there."""
+    from waypost.prefix import build_payload
+    from waypost.registry import Offering
+    from waypost.schemas import ChatMessage
+
+    o = Offering(provider="p", model_id="m", base_url="http://x/v1")
+    req = ChatRequest(messages=[ChatMessage(role="user", name="web_results", content="a"),
+                                ChatMessage(role="user", name="Anna", content="b")])
+    sent = build_payload(req, o)["messages"]
+    assert "name" not in sent[0] and sent[1]["name"] == "Anna"
+    assert req.messages[0].name == "web_results"  # the guard still sees it

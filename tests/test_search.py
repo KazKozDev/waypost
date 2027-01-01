@@ -363,11 +363,11 @@ def test_swarm_without_router_search_keeps_the_builtin_tool(tmp_path):
 
 
 def test_chat_page_has_search_toggle():
-    from waypost.ui import render_chat_html
+    from waypost.ui import STATIC_DIR, render_chat_html
 
-    html = render_chat_html()
-    assert 'id="search-toggle"' in html and "/v1/chat/search" in html
-    assert "/v1/search/status" in html
+    assert 'id="search-toggle"' in render_chat_html()
+    scripts = "".join(path.read_text() for path in (STATIC_DIR / "js").glob("chat*.js"))
+    assert "/v1/chat/search" in scripts and "/v1/search/status" in scripts
 
 
 def test_personal_data_skips_search(app_client, monkeypatch):

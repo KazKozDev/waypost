@@ -1,0 +1,39 @@
+/* Waypost design tokens: black glass, graphite, champagne ceramic.
+   Source of the values: docs/brand/tokens.css. */
+:root {
+  color-scheme: only dark;
+  --glass: #000;
+  --recess: #121213;
+  --sheet: #161617;
+  --panel: #202023;
+  --raised: #303033;
+  --seam: #2a2a2c;
+  --seam-strong: #343436;
+  --ink: #e7e5e2;
+  --ash: #aeaca9;
+  --champagne: #ddcdb9;
+  --on-champagne: #141210;
+  --ready: #8ecfa8;
+  --wait: #e2bb83;
+  --error: #f6998e;
+
+  --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --rim: inset 0 1px 0 #ffffff0f, 0 2px 6px #0004;
+  --lift: inset 0 1px 0 #ffffff12, 0 6px 24px #0004;
+  --well: inset 0 1px 3px #0005, 0 1px #ffffff12;
+  --face: linear-gradient(178deg, #252527, #1e1e20);
+
+  --control: 34px;
+  --round: 18px;
+  --field: 24px;
+  --bevel: 4px;
+  --corner: 26px;
+  --bar: 64px;
+  --motion: 160ms cubic-bezier(.2, .7, .2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion: 0s; }
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: 0s !important; scroll-behavior: auto !important; }
+}

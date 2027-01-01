@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -36,7 +37,8 @@ from .store import (
     extract_mentions,
     normalize_recipients,
 )
-from .worker import WorkerBackend, WorkerPool, write_swarm_doc
+from .briefing import ANSWER_LINE, DONE_LINE, message_line, queued_line, start_line, write_swarm_doc
+from .worker import WorkerBackend, WorkerPool
 from .workspace import diff_worktree, ensure_exclude, ensure_worktree, reset_worktree
 
 
@@ -54,8 +56,14 @@ def default_agents(base_url: str | None = None) -> dict[str, dict[str, Any]]:
 def _reopen(state: dict[str, Any]) -> None:
     """A coordinator message reopens a closed discussion."""
     state["closing"] = None
+    state["answered"] = False
     for info in state.get("roster", {}).values():
         info.pop("closing", None)
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Models repeat a message with other punctuation or escapes."""
+    return re.sub(r"\W+", "", a) == re.sub(r"\W+", "", b)
 
 
 def _tell_coord(store: HiveStore, state: dict[str, Any], text: str, auto: bool = False) -> None:
@@ -104,6 +112,9 @@ def _wake_worker(
     info["status"] = "working"
     info["turn"] = turn
     info["last_woke_at"] = round(time.time(), 1)
+    # A new turn has posted nothing yet. Comparing the two rounded times lost
+    # the reply of an agent woken in the same tick as its last message.
+    info["last_posted_at"] = 0
     if entry_id and entry_id in info.get("queued", []):
         info["queued"].remove(entry_id)
     return "sent"
@@ -126,6 +137,7 @@ def init_hive(
     always_debate: bool = True,
     min_debate_messages: int | None = None,
     privacy: str = "default",
+    lead: str | None = None,
 ) -> dict[str, Any]:
     """Initialize a new Hive swarm board and state in `.waypost/swarm/`."""
     store = HiveStore(root, state_subdir=state_subdir)
@@ -168,6 +180,11 @@ def init_hive(
             "verify": None,
             "stand_ins": {},
             "closing": None,
+            # The agent that writes the answer for the user when the talk ends.
+            # Without one, every agent reports on its own part instead.
+            "lead": lead,
+            "answered": False,
+            "attachments": [],
             "max_hops": max(1, int(max_hops)),
             "max_messages": max(2, int(max_messages)),
             "hops_since_coord": 0,
@@ -195,11 +212,8 @@ def _recruit_member(
     wt = ensure_worktree(store.root, agent_name, state["base"])
     reset_worktree(wt, state["base"])
     (wt / ".waypost_out" / "post.md").unlink(missing_ok=True)
-    role = f"Recruited specialist (by @{invited_by})"
-    brief = (
-        f"`@{invited_by}` invited you via the shared board `{store.board_md}`. "
-        "Read the latest messages, contribute your expertise, and mention teammates or `[DONE]`."
-    )
+    role = agents.get(agent_name, {}).get("role") or f"Recruited specialist (by @{invited_by})"
+    brief = f"@{invited_by} called you to the team. Do what they ask on the board and post the result."
     inherits: list[str] = []
     if replaces:
         old = state["roster"][replaces]
@@ -229,7 +243,7 @@ def _recruit_member(
         "worktree": str(wt),
         "inherits": inherits,
     }
-    return write_swarm_doc(store, state, agent_name, role, brief, wt, available_agents=agents)
+    return write_swarm_doc(agent_name, role, brief, wt)
 
 
 def replace_spent(
@@ -253,13 +267,13 @@ def replace_spent(
             f"role '{state['roster'][agent_name]['role']}' is unfinished"
         )
     else:
-        doc = _recruit_member(store, state, heir, agent_name, agents, replaces=agent_name)
+        _recruit_member(store, state, heir, agent_name, agents, replaces=agent_name)
         state.setdefault("stand_ins", {})[agent_name] = heir
         _wake_worker(
             backend,
             state,
             heir,
-            f"Read {doc} and {store.board_md}, then continue @{agent_name}'s role.",
+            f"Continue the work of @{agent_name}: their role and edits are yours now.",
             agents,
         )
         text = (
@@ -339,16 +353,10 @@ def assign_worker(
             kind="brief",
         )
         state.setdefault("processed", []).append(entry["id"])
-        swarm_file = write_swarm_doc(
-            store, state, agent_name, role, brief, wt, available_agents=agents
-        )
+        swarm_file = write_swarm_doc(agent_name, role, brief, wt)
         delivery = "deferred"
         if wake:
-            ping = (
-                f"Read {swarm_file} and the shared board {store.board_md}, then start your role "
-                f"({role.strip()}). Collaborate via `@mentions` and include `[DONE]` when finished."
-            )
-            delivery = _wake_worker(backend, state, agent_name, ping, agents, entry["id"])
+            delivery = _wake_worker(backend, state, agent_name, start_line(role), agents, entry["id"])
         store.save_state(state)
         store.render_board(state)
     return {"entry": entry, "op": agent_name, "delivery": delivery, "file": str(swarm_file)}
@@ -376,9 +384,14 @@ def _route_entry(
 
     targets: list[str] = []
     recruited: list[str] = []
+    finished = entry.get("kind") == "done"
     for raw_target in combined:
         target = stand_in(state, raw_target)
         if roster.get(target, {}).get("status") == "spent":
+            continue
+        # "Done, thanks @critic" is no request: two finished agents woke each
+        # other until the hop limit.
+        if finished and (target not in roster or roster[target].get("status") == "done"):
             continue
         if target == "all":
             targets.extend([n for n in roster if n != sender])
@@ -419,6 +432,7 @@ def _route_entry(
     # in the roster for critique.
     if (
         not targets
+        and not finished
         and not is_coord
         and state.get("relay")
         and state.get("always_debate", True)
@@ -430,7 +444,7 @@ def _route_entry(
             start = (order.index(sender) + 1) % len(order) if sender in order else 0
             for offset in range(len(order)):
                 cand = order[(start + offset) % len(order)]
-                if cand in peers:
+                if cand in peers and (roster[cand].get("status") != "blocked" or len(peers) == 1):
                     targets = [cand]
                     break
 
@@ -442,6 +456,10 @@ def _route_entry(
     should_wake = False
     if is_coord:
         state["hops_since_coord"] = 0
+        # Every question of the user gets the full budget of messages; a used
+        # up one left the agents working with their replies thrown away.
+        budget = state.setdefault("message_budget", state.get("max_messages", DEFAULT_MAX_MESSAGES))
+        state["max_messages"] = state.get("msg_count", 0) + budget
         should_wake = True
     elif state.get("relay"):
         if state.get("hops_since_coord", 0) >= state.get("max_hops", DEFAULT_MAX_HOPS):
@@ -461,12 +479,7 @@ def _route_entry(
 
     if should_wake:
         for target in targets:
-            swarm_file = Path(state["roster"][target]["worktree"]) / ".waypost_out" / "SWARM.md"
-            intro = f"Read {swarm_file} and " if target in recruited else "Read "
-            ping = (
-                f"New Hive board message {entry['id']} for @{target} from `{sender}` "
-                f"in {store.board_md}. {intro}the latest messages and respond."
-            )
+            ping = message_line(entry["id"], sender)
             delivered[target] = _wake_worker(backend, state, target, ping, agents, entry["id"])
 
     return delivered, blocked_reason, recruited
@@ -481,8 +494,11 @@ def post_message(
     kind: str = "post",
     backend: WorkerBackend | None = None,
     quota_provider: QuotaProvider | None = None,
+    route_later: bool = False,
 ) -> dict[str, Any]:
-    """Post a message to the shared board and route `@mentions` if a backend is supplied."""
+    """Post a message to the shared board and route `@mentions` if a backend is supplied.
+
+    `route_later` leaves the routing to the bus process of the run."""
     recipients = normalize_recipients(to)
     sender_clean = sender.strip().lstrip("@")
     if not text.strip():
@@ -524,7 +540,8 @@ def post_message(
         entry = store.append_entry(
             state, sender=sender_clean, recipients=recipients, text=text, kind=kind
         )
-        state.setdefault("processed", []).append(entry["id"])
+        if not route_later:
+            state.setdefault("processed", []).append(entry["id"])
         if backend is not None:
             delivered, blocked_reason, recruited = _route_entry(
                 store, backend, qprov, state, entry
@@ -563,7 +580,7 @@ def send_wake(
             raise RuntimeError(f"`{agent_name}` is not in the roster")
         state["hops_since_coord"] = 0
         _reopen(state)
-        ping = f"Coordinator asks you to read {store.board_md} and continue your role."
+        ping = "The user asks you to read the board and go on with your part."
         delivery = _wake_worker(
             backend, state, agent_name, ping, state.get("agents", {})
         )
@@ -583,8 +600,7 @@ def _drain_queued(store: HiveStore, backend: WorkerBackend, state: dict[str, Any
         if not info.get("queued"):
             continue
         if backend.state(name) == "idle":
-            ids = ", ".join(info["queued"])
-            ping = f"Queued Hive board message(s) {ids} for @{name} in {store.board_md}. Respond now."
+            ping = queued_line(info["queued"])
             if _wake_worker(backend, state, name, ping, agents) == "sent":
                 info["queued"] = []
                 drained.append(name)
@@ -598,16 +614,39 @@ def close_discussion(store: HiveStore, reason: str) -> None:
         state["closing"] = {"reason": reason, "at": round(time.time(), 1)}
         for info in state["roster"].values():
             info["queued"] = []
-            if info.get("status") not in ("done", "blocked", *OUT_STATUSES):
+            if not state.get("lead") and info.get("status") not in ("done", "blocked", *OUT_STATUSES):
                 info["closing"] = "wait"
+        waiting = "The answer is being written" if state.get("lead") else "Waiting for final [DONE] summaries"
         _tell_coord(
             store,
             state,
-            f"Discussion closed: {reason}. Waiting for final [DONE] summaries.",
+            f"Discussion closed: {reason}. {waiting}.",
             auto=True,
         )
         store.save_state(state)
         store.render_board(state)
+
+
+def _ask_for_answer(
+    store: HiveStore, backend: WorkerBackend, state: dict[str, Any]
+) -> list[str]:
+    """Have one agent write the answer for the user: the lead, or the next
+    one when it cannot. Waits for turns still running, they may add to it."""
+    roster, closing = state["roster"], state["closing"]
+    if state.get("answered") or any(i.get("status") == "working" for i in roster.values()):
+        return []
+    tried = closing.get("tried", [])
+    for name in dict.fromkeys([state["lead"], *roster]):
+        if name not in roster or name in tried or roster[name].get("status") in OUT_STATUSES:
+            continue
+        if _wake_worker(backend, state, name, ANSWER_LINE, state.get("agents", {})) == "sent":
+            roster[name]["closing"] = "sent"
+            # The whole board is in the prompt of the answer: nothing waits.
+            for info in roster.values():
+                info["queued"] = []
+            state["closing"] = {**closing, "tried": [*tried, name]}
+            return [name]
+    return []
 
 
 def _ask_for_results(
@@ -618,11 +657,7 @@ def _ask_for_results(
     for name, info in state["roster"].items():
         if info.get("closing") != "wait" or info.get("status") in ("blocked", *OUT_STATUSES):
             continue
-        ping = (
-            f"The discussion is closed. Read {store.board_md} and post one final message "
-            "with `[DONE]`: what is ready and in which file. Do not @mention anyone."
-        )
-        if _wake_worker(backend, state, name, ping, agents) == "sent":
+        if _wake_worker(backend, state, name, DONE_LINE, agents) == "sent":
             info["closing"] = "sent"
             asked.append(name)
     return asked
@@ -651,6 +686,8 @@ def limit_reached(
 
 def finish_line(tick: dict[str, Any]) -> tuple[int, str]:
     """Return exit code (10/11) and reason when all remaining agents are settled."""
+    if tick["unfinished"] and tick["needs_answer"] is not None:
+        return EXIT_STOP, "no agent could write the final answer"
     if tick["unfinished"]:
         return (
             EXIT_STOP,
@@ -677,6 +714,8 @@ def bus_tick(
         if log_fn:
             log_fn(msg)
 
+    take_tools = getattr(backend, "take_tools", None)
+
     def publish_captured(
         state: dict[str, Any],
         entries: list[dict[str, Any]],
@@ -686,10 +725,14 @@ def bus_tick(
         known_ops: set[str],
     ) -> bool:
         final = info.get("closing") == "sent"
-        if not text or (
-            state.get("msg_count", 0) >= state.get("max_messages", DEFAULT_MAX_MESSAGES)
-            and not final
-        ):
+        if not text:
+            return False
+        if state.get("msg_count", 0) >= state.get("max_messages", DEFAULT_MAX_MESSAGES) and not final:
+            emit(f"@{name}'s message not posted: the message limit is reached")
+            return False
+        previous = next((e["text"] for e in reversed(entries) if e.get("from") == name), None)
+        if previous and not final and _same_text(previous, text):
+            emit(f"@{name} repeated its last message, not posted")
             return False
         roster_now = state.get("roster", {})
         min_debate = state.get("min_debate_messages")
@@ -706,11 +749,14 @@ def bus_tick(
         kind = "done" if (final or (DONE_TAG_RE.search(text) and not premature_done)) else "post"
         if final:
             info.pop("closing")
-        if kind == "done":
+            if state.get("lead"):
+                kind = "result"
+                state["answered"] = True
+        if kind in ("done", "result"):
             info["status"] = "done"
         mentions = extract_mentions(text, known_ops)
-        recipients = [m for m in mentions if m != name]
-        if not recipients and state.get("always_debate", True) and len(roster_now) >= 2:
+        recipients = ["coordinator"] if kind == "result" else [m for m in mentions if m != name]
+        if not recipients and kind != "done" and state.get("always_debate", True) and len(roster_now) >= 2:
             peers = [p for p, pi in roster_now.items() if p != name and pi.get("status") not in OUT_STATUSES]
             if peers:
                 recipients = [peers[0]]
@@ -719,7 +765,8 @@ def bus_tick(
         state["msg_count"] = state.get("msg_count", 0) + 1
         info["last_posted_at"] = round(time.time(), 1)
         entry = store.append_entry(
-            state, sender=name, recipients=recipients, text=text, kind=kind, auto=True
+            state, sender=name, recipients=recipients, text=text, kind=kind, auto=True,
+            tools=take_tools(name) if callable(take_tools) else None,
         )
         entries.append(entry)
         emit(
@@ -809,6 +856,10 @@ def bus_tick(
             info["status"] = "idle"
             info["turn"] = live_turn
             dirty = True
+            model_fn = getattr(backend, "model", None)
+            if callable(model_fn) and (now_on := model_fn(name)) and now_on != info.get("model"):
+                info["model"] = now_on
+                agents[name] = {**agents.get(name, {}), "model": now_on}
             if already_posted:
                 continue
 
@@ -821,10 +872,22 @@ def bus_tick(
             else:
                 captured = backend.take_reply(name).strip()
 
-            if not publish_captured(state, entries, name, info, captured, known_ops):
-                if info.get("closing") == "sent":
-                    info.pop("closing", None)
-                    info["status"] = "done"
+            if publish_captured(state, entries, name, info, captured, known_ops):
+                continue
+            asked_last = info.get("closing") == "sent"
+            if asked_last:
+                info.pop("closing")
+            error = "" if captured else backend.last_error(name)
+            if error:
+                # Said aloud: a silent failure looked like an agent with nothing to say.
+                info["status"] = "blocked"
+                _tell_coord(store, state, f"@{name} could not answer: {error[:300]}", auto=True)
+                processed |= set(state["processed"])
+                emit(f"@{name} could not answer: {error[:200]}")
+            elif not captured:
+                emit(f"@{name} finished a turn without a message")
+            if asked_last and not error:
+                info["status"] = "done"
 
         # 2. Route unprocessed entries
         entries = store.load_entries()
@@ -848,10 +911,12 @@ def bus_tick(
 
         # 3. Drain queues or request closing [DONE] summaries
         drained = [] if state.get("closing") else _drain_queued(store, backend, state)
-        asked = _ask_for_results(store, backend, state) if state.get("closing") else []
+        ask = _ask_for_answer if state.get("lead") else _ask_for_results
+        asked = ask(store, backend, state) if state.get("closing") else []
         if asked:
             dirty = True
-            emit("requested final [DONE]: " + ", ".join("@" + x for x in asked))
+            what = "writing the final answer: " if state.get("lead") else "requested final [DONE]: "
+            emit(what + ", ".join("@" + x for x in asked))
         if drained:
             dirty = True
             emit("drained queues: " + ", ".join("@" + x for x in drained))
@@ -871,6 +936,15 @@ def bus_tick(
             for n, i in roster.items()
             if i.get("status") != "done" and stand_in(state, n) == n
         ]
+        # None: a run without a lead has no single answer to wait for.
+        needs_answer = not state.get("closing") if state.get("lead") else None
+        if state.get("lead"):
+            still = working or queued_any
+            settled = ("done", "blocked", *OUT_STATUSES)
+            # Closing: done when answered, or when nobody is left to ask.
+            all_done = not still and bool(roster) and (
+                bool(state.get("closing")) or all(i.get("status") in settled for i in roster.values()))
+            unfinished = [] if state.get("answered") else [state["lead"]]
         state["processed"] = sorted(
             processed, key=lambda x: int(x[1:]) if x[1:].isdigit() else 0
         )
@@ -883,6 +957,7 @@ def bus_tick(
         "working": working,
         "queued_any": queued_any,
         "all_done": all_done,
+        "needs_answer": needs_answer,
         "unfinished": unfinished,
         "closing": state.get("closing"),
         "relay": bool(state.get("relay")),
@@ -891,6 +966,20 @@ def bus_tick(
         "hops": state.get("hops_since_coord", 0),
         "max_hops": state.get("max_hops", DEFAULT_MAX_HOPS),
     }
+
+
+def _release_if_settled(store: HiveStore) -> bool:
+    """Give up the run unless a message came after the last tick.
+
+    Under the lock the sender uses: a message is either seen here or its
+    sender finds no live bus and starts one. Without it a follow-up sent at
+    the last moment stayed unanswered."""
+    with store.locked():
+        processed = set(store.load_state().get("processed", []))
+        if any(e["id"] not in processed for e in store.load_entries()):
+            return False
+        store.pid_path.unlink(missing_ok=True)
+        return True
 
 
 def run_bus(
@@ -937,7 +1026,12 @@ def run_bus(
     try:
         while not stop_requested:
             tick = bus_tick(store, worker_be, quota_provider=qprov, log_fn=log)
+            if tick["all_done"] and tick["needs_answer"]:
+                close_discussion(store, "every agent is done")
+                continue
             if tick["all_done"]:
+                if not _release_if_settled(store):
+                    continue
                 exit_code, reason = finish_line(tick)
                 break
             now = time.time()
@@ -963,7 +1057,7 @@ def run_bus(
                     break
                 if limit:
                     close_discussion(store, limit)
-                    log(f"discussion closed: {limit}; waiting for [DONE]")
+                    log(f"discussion closed: {limit}; waiting for the last messages")
             time.sleep(poll_s)
         if stop_requested:
             exit_code, reason = EXIT_STOP, "stopped manually"
@@ -976,7 +1070,8 @@ def run_bus(
         }
         store.status_path.write_text(json.dumps(status_doc, ensure_ascii=False) + "\n", encoding="utf-8")
         log(f"hive bus finished ({status_doc['status']}): {reason}")
-        store.pid_path.unlink(missing_ok=True)
+        if store.running_pid() == os.getpid():
+            store.pid_path.unlink(missing_ok=True)
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)
     return exit_code
