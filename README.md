@@ -4,7 +4,7 @@ Give your apps one local address and keep getting answers when a free tier runs 
 
 Waypost tracks the quota left on every key you add. When a provider refuses a request, the same request goes to another free model.
 
-[![Waypost tracks free AI quotas, retries rate-limited requests and picks a model for each task through one OpenAI-compatible API](docs/images/waypost.gif)](docs/images/waypost.mp4)
+[![Waypost tracks free AI quotas, retries rate-limited requests and picks a model for each task through one OpenAI-compatible API](docs/images/waypost-demo.gif)](docs/images/waypost-demo.mp4)
 
 OpenAI-compatible API · Free models only by default · First answer without a key
 
