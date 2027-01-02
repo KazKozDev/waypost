@@ -53,10 +53,6 @@ Streaming and tool calls work the same way.
 
 OpenRouter, Groq, Gemini, Mistral, NVIDIA NIM, Cloudflare Workers AI and [seven more](docs/providers.md). Every key you add is one more quota, and a second key for the same provider counts too.
 
-## Keep personal data away from providers that train on it
-
-Waypost looks for emails, bank cards and similar data, and sends those requests only to a local model or Cloudflare Workers AI. With neither set up, it refuses them. Names and street addresses are not detected.
-
 ## Get one answer from several models
 
 - **Mixture of Agents** asks several models and has one large model write the final answer from their drafts.
@@ -67,6 +63,10 @@ Both use many requests, so add a few keys first.
 ---
 
 <div align="center">
+
+<img src="docs/images/wordmark.svg" width="300" alt="Waypost">
+
+<br>
 
 ![macOS](https://img.shields.io/badge/macOS-333?style=flat-square&logo=apple&logoColor=fff)
 ![Linux](https://img.shields.io/badge/Linux-333?style=flat-square&logo=linux&logoColor=fff)

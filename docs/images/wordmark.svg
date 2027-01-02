@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 305.8 38.4" width="305.8" height="38.4" role="img" aria-label="Waypost">
+<style>
+.all{animation:f 9s linear infinite}
+.d{fill:none;stroke:#a88f70;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;stroke-dasharray:106 200;animation:m 9s linear infinite}
+.r{animation:a 9s linear infinite}
+@keyframes m{0%,1.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}26.0%,100%{stroke-dashoffset:0}}
+@keyframes l0{0%,8.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}36.0%,100%{stroke-dashoffset:0}}
+@keyframes l1{0%,11.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}39.0%,100%{stroke-dashoffset:0}}
+@keyframes l2{0%,14.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}42.0%,100%{stroke-dashoffset:0}}
+@keyframes l3{0%,17.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}45.0%,100%{stroke-dashoffset:0}}
+@keyframes l4{0%,20.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}48.0%,100%{stroke-dashoffset:0}}
+@keyframes l5{0%,23.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}51.0%,100%{stroke-dashoffset:0}}
+@keyframes l6{0%,26.0%{stroke-dashoffset:108;animation-timing-function:cubic-bezier(.45,0,.25,1)}54.0%,100%{stroke-dashoffset:0}}
+@keyframes a{0%,54%{opacity:0}57%,100%{opacity:1}}
+@keyframes b{0%,57%{opacity:0}60%,100%{opacity:1}}
+@keyframes c{0%,60%{opacity:0}63%,100%{opacity:1}}
+@keyframes d{0%,63%{opacity:0}66%,100%{opacity:1}}
+@keyframes f{0%{opacity:0}2%,92%{opacity:1}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.all,.d,.r{animation:none!important}}
+</style>
+<g class="all">
+<g transform="translate(0.44 1.21) scale(1.125)">
+<path class="d" style="stroke-width:1.33" pathLength="100" d="M13 1h6q2 0 2 2v7q0 1 1 1h7q2 0 2 2v6q0 2-2 2h-7q-1 0-1 1v7q0 2-2 2h-6q-2 0-2-2v-7q0-1-1-1H3q-2 0-2-2v-6q0-2 2-2h7q1 0 1-1V3q0-2 2-2Z"/>
+<g fill="#a88f70">
+<path class="r" d="M15 4h2v5h-2z"/>
+<path class="r" style="animation-name:b" d="M23 15h5v2h-5z"/>
+<path class="r" style="animation-name:c" d="M15 23h2v5h-2z"/>
+<path class="r" style="animation-name:d" d="M4 15h5v2H4z"/>
+</g>
+</g>
+<path class="d" style="animation-name:l0" pathLength="100" d="M86.77 2.78H93.74L84.49 35.63H77.94L73.97 16.42L72.82 10.07L71.66 16.42L67.69 35.63H61.32L52 2.78H59.29L63.63 21.59L64.57 26.83L65.53 21.7L69.23 2.78H76.47L80.37 21.59L81.37 26.83L82.38 21.79Z"/>
+<path class="d" style="animation-name:l1" pathLength="100" d="M119.79 28.88H107.69L105.42 35.63H98.24L109.96 2.78H117.72L129.35 35.63H121.91Z"/>
+<path class="d" style="animation-name:l1" pathLength="100" d="M117.88 23.22 113.78 10.29 109.54 23.22Z"/>
+<path class="d" style="animation-name:l2" pathLength="100" d="M162.57 2.78 151.58 23.28V35.63H144.72V23.28L133.35 2.78H141.44L148.26 17.09L154.79 2.78Z"/>
+<path class="d" style="animation-name:l3" pathLength="100" d="M183.37 23.82H176.39V35.63H169.57V2.78H183.88Q188.83 2.78 191.77 5.32Q194.71 7.86 194.71 13.19Q194.71 19 191.77 21.41Q188.83 23.82 183.37 23.82Z"/>
+<path class="d" style="animation-name:l3" pathLength="100" d="M186.58 16.98Q187.91 15.8 187.91 13.23Q187.91 10.67 186.56 9.58Q185.22 8.49 182.79 8.49H176.39V18.16H182.79Q185.22 18.16 186.58 16.98Z"/>
+<path class="d" style="animation-name:l4" pathLength="100" d="M218.47 36.54Q211.42 36.54 207.7 32.71Q202.71 28.01 202.71 19.16Q202.71 10.13 207.7 5.61Q211.42 1.78 218.47 1.78Q225.51 1.78 229.23 5.61Q234.2 10.13 234.2 19.16Q234.2 28.01 229.23 32.71Q225.51 36.54 218.47 36.54Z"/>
+<path class="d" style="animation-name:l4" pathLength="100" d="M224.95 27.72Q227.34 24.71 227.34 19.16Q227.34 13.63 224.94 10.61Q222.54 7.59 218.47 7.59Q214.39 7.59 211.96 10.6Q209.53 13.61 209.53 19.16Q209.53 24.71 211.96 27.72Q214.39 30.73 218.47 30.73Q222.54 30.73 224.95 27.72Z"/>
+<path class="d" style="animation-name:l5" pathLength="100" d="M255.71 30.88Q258.14 30.88 259.65 30.35Q262.53 29.32 262.53 26.54Q262.53 24.91 261.1 24.02Q259.67 23.15 256.62 22.48L253.14 21.7Q248.02 20.54 246.06 19.18Q242.74 16.91 242.74 12.07Q242.74 7.66 245.94 4.74Q249.15 1.82 255.37 1.82Q260.56 1.82 264.23 4.57Q267.9 7.33 268.08 12.56H261.48Q261.3 9.6 258.89 8.35Q257.29 7.53 254.9 7.53Q252.25 7.53 250.67 8.6Q249.09 9.67 249.09 11.58Q249.09 13.34 250.65 14.21Q251.65 14.79 254.93 15.57L260.59 16.93Q264.31 17.82 266.2 19.32Q269.14 21.63 269.14 26.02Q269.14 30.53 265.7 33.5Q262.26 36.48 255.97 36.48Q249.56 36.48 245.88 33.55Q242.2 30.62 242.2 25.49H248.75Q249.06 27.74 249.98 28.85Q251.65 30.88 255.71 30.88Z"/>
+<path class="d" style="animation-name:l6" pathLength="100" d="M303.75 2.78V8.6H293.93V35.63H287.02V8.6H277.14V2.78Z"/>
+</g>
+</svg>
