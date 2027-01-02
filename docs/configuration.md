@@ -26,7 +26,7 @@ More settings are in [`.env.example`](../.env.example), with comments in Russian
 
 | Data | Where it goes |
 |---|---|
-| Prompts | To the provider named in the `router` block. Most free tiers are marked as training on your data |
+| Prompts | To the provider named in the `router` block. Waypost treats every cloud provider except Cloudflare Workers AI as training on your data |
 | Keys | `.env`, or the macOS Keychain after `waypost keys keychain --purge` |
 | Cached answers, quotas, routing history | `var/router.db` on your disk |
 | Log of prompt texts | Not kept unless you set `ROUTER_ENABLE_PROMPT_LOG=true` |
