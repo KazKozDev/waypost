@@ -19,8 +19,8 @@ request → privacy check → cache → pick a model → send → check the answ
 
 **Policy is a filter, not a score.** A score can be outweighed: a
 low-quality model wins if the others are busy. A rule cannot be
-outweighed — a request with PII never goes to a provider that
-trains on data.
+outweighed — a request with detected PII never goes to a provider
+marked as training on data, even when you name its model.
 
 **Filter and scoring are separate.** If capability is weighed, a model
 without tool calling gets a high speed score and breaks the request.
@@ -324,6 +324,13 @@ request to strict. Strict removes every provider marked
 and Cloudflare Workers AI, the one cloud provider the manifest marks
 `false`. If neither is available, the request fails. The `privacy_only`
 profile allows local models only.
+
+Both rules also cover a model you name yourself: if its provider is not
+allowed, another allowed model answers, or the request fails.
+
+Detection is pattern matching and misses a lot: names, street addresses,
+phone numbers outside Russia, IBANs and API keys all pass as ordinary
+text. Set `privacy: "strict"` yourself when the text is sensitive.
 
 **The request log is off.** Texts are needed to train the head, cluster
 traffic and for offline reward, but these are the most sensitive data

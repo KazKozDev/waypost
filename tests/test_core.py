@@ -294,6 +294,48 @@ def test_explicit_paid_model_refused_under_free_only(db):
     assert not any(c.offering.provider == "paid" for c in plan)
 
 
+@pytest.mark.parametrize("model", ["big", "trainer/big", "trainer"])
+def test_named_model_that_trains_on_data_is_refused_under_strict(db, model):
+    """Naming a model does not outweigh privacy: strict."""
+    trainer = offering("trainer", "big", quality_score=0.95, trains_on_data=True)
+    private = offering("private", "small", quality_score=0.5, trains_on_data=False)
+    r, _ = _router([trainer, private], db)
+    rq = req(model=model, privacy="strict")
+
+    plan = r.plan(rq, classify_l0(rq))
+
+    assert [c.offering.key for c in plan] == ["private/small"]
+
+
+def test_named_model_under_strict_has_no_plan_without_a_private_provider(db):
+    trainer = offering("trainer", "big", trains_on_data=True)
+    r, _ = _router([trainer], db)
+    rq = req(model="trainer/big", privacy="strict")
+
+    assert r.plan(rq, classify_l0(rq)) == []
+
+
+def test_named_cloud_model_is_refused_under_privacy_only(db):
+    """privacy_only means on-device, even for a cloud that does not train."""
+    cloud = offering("cloud", "big", quality_score=0.95, trains_on_data=False)
+    local = offering("local", "small", is_local=True, trains_on_data=False)
+    r, _ = _router([cloud, local], db)
+    rq = req(model="cloud/big", profile="privacy_only", privacy="strict")
+
+    plan = r.plan(rq, classify_l0(rq))
+
+    assert [c.offering.key for c in plan] == ["local/small"]
+
+
+def test_named_model_is_kept_when_privacy_allows_it(db):
+    private = offering("private", "small", quality_score=0.1, trains_on_data=False)
+    other = offering("other", "big", quality_score=0.95, trains_on_data=False)
+    r, _ = _router([private, other], db)
+    rq = req(model="private/small", privacy="strict")
+
+    assert r.plan(rq, classify_l0(rq))[0].offering.key == "private/small"
+
+
 def test_paid_provider_allowance_lets_only_that_provider_through(db):
     """Groq key moved to the pay-per-token Developer plan on purpose:
     ROUTER_PAID_PROVIDERS=groq lets Groq's paid models in, and only those."""

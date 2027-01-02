@@ -285,12 +285,7 @@ class Router:
         ):
             return False
 
-        # Profile: privacy_only requires strictly local providers
-        if req.profile == "privacy_only" and not o.is_local:
-            return False
-        # A free tier is paid for with data. strict — only where data is
-        # not trained on (in practice: a local model).
-        if req.privacy == "strict" and o.trains_on_data:
+        if not self._privacy_allows(o, req):
             return False
         if not self.ledger.can_afford(o, p.est_total_tokens):
             return False
@@ -433,6 +428,16 @@ class Router:
         return Candidate(o, sum(reasons.values()) * o.weight, reasons)
 
     # -------------------------------------------------------------- plan
+    @staticmethod
+    def _privacy_allows(o: Offering, req: ChatRequest) -> bool:
+        """The one privacy rule, for ranked and for named models alike."""
+        # Profile: privacy_only requires strictly local providers
+        if req.profile == "privacy_only" and not o.is_local:
+            return False
+        # A free tier is paid for with data. strict — only where data is
+        # not trained on (in practice: a local model).
+        return not (req.privacy == "strict" and o.trains_on_data)
+
     def plan(
         self,
         req: ChatRequest,
@@ -508,6 +513,12 @@ class Router:
             # rule stops being a rule. Fall through to the auto-plan
             # (free only).
             if not o.may_spend(self.free_only, self.paid_providers):
+                return self._auto_plan(req, p, limit, prefix=prefix)
+            # Nor above privacy: a name must not send personal data to a
+            # provider that trains on it. The auto-plan finds a private
+            # model or returns nothing, and then the request is refused.
+            if not self._privacy_allows(o, req):
+                log.info("PRIVACY %s refused: not allowed for this request", o.key)
                 return self._auto_plan(req, p, limit, prefix=prefix)
             # An explicitly requested model is the user's will. But the
             # local fallback is still appended next.
