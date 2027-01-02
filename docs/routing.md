@@ -2,6 +2,19 @@
 
 How Waypost picks a model, what it does when one fails, and how it learns.
 
+## In short
+
+```text
+request → privacy check → cache → pick a model → send → check the answer → reply
+                                       ↑           │            │
+                                       └── next key, provider or model
+```
+
+1. Models that cannot take the request are removed: no quota, no tool support, wrong data policy.
+2. The rest are ranked by quality on this kind of task, speed, remaining quota and reliability.
+3. After a refusal, a timeout or a broken answer, the next candidate gets the request, within one time limit.
+4. Checks and your ratings change the ranking for later requests.
+
 ## How decisions are made
 
 **Policy is a filter, not a score.** A score can be outweighed: a
