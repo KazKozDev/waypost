@@ -64,15 +64,6 @@ Waypost looks for emails, bank cards and similar data, and sends those requests 
 
 Both use many requests, so add a few keys first.
 
-## Documentation
-
-| Page | What is inside |
-|---|---|
-| [Configuration and limits](docs/configuration.md) | Settings, where your data goes, known limits |
-| [How routing works](docs/routing.md) | How a model is picked and what happens when it fails |
-| [Reference](docs/reference.md) | API endpoints, commands, metrics |
-| [macOS app and development](docs/development.md) | Menu-bar app, running the tests |
-
 ---
 
 <div align="center">
@@ -82,6 +73,6 @@ Both use many requests, so add a few keys first.
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11+-333?style=flat-square&logo=python&logoColor=fff)
 ![MIT licence](https://img.shields.io/badge/License-MIT-333?style=flat-square)
 
-[Issues](https://github.com/KazKozDev/waypost/issues) · [LICENSE](https://github.com/KazKozDev/waypost/blob/master/LICENSE) · [LinkedIn](https://www.linkedin.com/in/kazkozdev/)
+[Issues](https://github.com/KazKozDev/waypost/issues) · [LICENSE](https://github.com/KazKozDev/waypost/blob/master/LICENSE) · [Configuration](docs/configuration.md) · [Routing](docs/routing.md) · [Reference](docs/reference.md) · [Development](docs/development.md) · [LinkedIn](https://www.linkedin.com/in/kazkozdev/)
 
 </div>
