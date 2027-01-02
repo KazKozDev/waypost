@@ -1093,7 +1093,7 @@ class Executor:
     ) -> ChatResponse:
         if not plan:
             raise RouterError(
-                "no available candidates: check keys, " "quotas and the privacy filter",
+                "no available candidates: check keys, quotas and the privacy filter",
                 503,
                 meta,
             )
@@ -1231,7 +1231,11 @@ class Executor:
         provider is dropped before it delivered the first chunk.
         """
         if not plan:
-            raise RouterError("no available candidates", 503, meta)
+            raise RouterError(
+                "no available candidates: check keys, quotas and the privacy filter",
+                503,
+                meta,
+            )
 
         last: ProviderError | None = None
         for cand in plan[: self.max_attempts]:

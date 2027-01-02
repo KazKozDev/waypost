@@ -8,7 +8,7 @@ On top of the OpenAI spec (not forwarded to providers):
 
 | Field | Meaning |
 |---|---|
-| `privacy: "strict"` | forbid providers that train on data |
+| `privacy: "strict"` | forbid providers that train on data, also when `model` names one |
 | `latency_class: "batch"` | speed does not matter, save the quota; hedging is off |
 | `session_id` | sticky routing: do not lose the warmed prefix |
 | `no_cache` | bypass the cache |
