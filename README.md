@@ -10,6 +10,9 @@ OpenAI-compatible API · Free models only by default · First answer without a k
 
 ---
 
+> [!WARNING]
+> **Free models are often paid for with your data.** Providers may store your prompts and use them to train their models, including the two that work without a key. Do not send passwords, client data or private code. [Where your data goes](docs/configuration.md#where-your-data-goes)
+
 ## Quick start
 
 You need Python 3.11 or newer.
@@ -52,7 +55,7 @@ OpenRouter, Groq, Gemini, Mistral, NVIDIA NIM, Cloudflare Workers AI and [seven 
 
 ## Keep personal data away from providers that train on it
 
-Most free tiers may train on your prompts. Waypost looks for emails, bank cards and similar data, and sends those requests only to a local model or Cloudflare Workers AI. With neither set up, it refuses them. Names and street addresses are not detected.
+Waypost looks for emails, bank cards and similar data, and sends those requests only to a local model or Cloudflare Workers AI. With neither set up, it refuses them. Names and street addresses are not detected.
 
 ## Get one answer from several models
 
