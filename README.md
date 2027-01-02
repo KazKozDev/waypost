@@ -63,10 +63,10 @@ Both use many requests, so add a few keys first.
 ---
 
 <div align="center">
-
 <img src="docs/images/wordmark.svg" width="300" alt="Waypost">
-
+</div>
 <br>
+<div align="center">
 
 ![macOS](https://img.shields.io/badge/macOS-333?style=flat-square&logo=apple&logoColor=fff)
 ![Linux](https://img.shields.io/badge/Linux-333?style=flat-square&logo=linux&logoColor=fff)
